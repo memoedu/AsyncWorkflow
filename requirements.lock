@@ -1,6 +1,8 @@
 aiosqlite==0.22.1
 alembic==1.20.0
 alibabacloud-oss-v2==1.4.0
+aliyun-python-sdk-core==2.16.1
+aliyun-python-sdk-kms==2.16.5
 amplitude-analytics==1.2.3
 annotated-doc==0.0.5
 annotated-types==0.8.0
@@ -19,6 +21,7 @@ click==8.5.0
 cloudpickle==3.1.2
 colorama==0.4.6
 coolname==5.0.0
+crcmod==1.7
 crcmod-plus==2.3.6
 cronsim==2.7
 cryptography==50.0.2
@@ -49,6 +52,7 @@ iniconfig==2.3.0
 Jinja2==3.1.6
 jinja2-humanize-extension==0.4.0
 jiter==0.17.0
+jmespath==1.1.0
 jsonpatch==1.33
 jsonpointer==3.1.1
 jsonschema==4.26.0
@@ -64,6 +68,7 @@ openai-codex==0.159.0
 openai-codex-cli-bin==0.159.0
 opentelemetry-api==1.45.0
 orjson==3.12.0
+oss2==2.19.1
 packaging==26.3
 pathspec==1.1.1
 pluggy==1.6.0
