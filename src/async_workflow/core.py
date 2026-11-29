@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 from datetime import datetime, timezone
+from importlib import metadata
 from pathlib import Path
 from typing import Literal
 
@@ -69,6 +70,18 @@ def atomic(path: Path, value, *, text=False):
             os.unlink(temp)
 
 
+def default_recording_types() -> Path:
+    checkout = Path(__file__).resolve().parents[2] / "docs" / "recording-types.md"
+    if checkout.is_file():
+        return checkout
+    try:
+        installed = metadata.files("personal-async-workflow") or ()
+    except metadata.PackageNotFoundError:
+        return checkout
+    suffix = ("share", "personal-async-workflow", "recording-types.md")
+    return next((Path(item.locate()) for item in installed if item.parts[-3:] == suffix), checkout)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     root: Path = Path("D:/AppData/AsyncWorkflow")
@@ -113,7 +126,7 @@ class Settings(BaseModel):
     conversation_contacts: list[str] = Field(default_factory=list)
     conversation_channel_profiles: dict[str, dict[str, str]] = Field(default_factory=dict)
     conversation_profiles: dict[str, dict[str, str]] = Field(default_factory=dict)
-    recording_types: Path = Path('D:/Projects/AsyncWorkflow/docs/recording-types.md')
+    recording_types: Path = Field(default_factory=default_recording_types)
     script_actions: dict[str, dict] = Field(default_factory=dict)
     enabled: bool = False
     enabled_at: str | None = None
