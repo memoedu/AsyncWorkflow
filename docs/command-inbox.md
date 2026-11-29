@@ -16,6 +16,7 @@
 - `remnote-plugin/src/command-inbox.ts`：只增加 `command_inbox_read` 和 `command_inbox_archive`；原插件 API 和原 MCP 均不修改。通过 SDK 移动现有 Rem，不复制/删除用户命令。
 - `src/async_workflow/flows.py`：在原有 runner 注册两个新增 deployment，复用既有后台服务及其启动方式。
 - 私有配置 `D:/AppData/AsyncWorkflow/command-inbox.json` 保存 exact Rem ID、工作目录、规则指纹、独立开关和扫描间隔。
+- Windows runner 重新连接时沿用 Prefect 服务端的扫描班次，已经排队的运行保留原编号。首次安装会创建排程。修改单一排程的扫描间隔或开关后，下次启动按新配置更新，并沿用服务端原有的时间基准。
 - 私有输入与递交凭据位于 `D:/AppData/AsyncWorkflow/command-inbox/items`，最近扫描在 `last-scan.json`；不提交到 Git。Prefect 承担调度状态；App Server 承担原生 Thread 状态，来源凭据不模拟 Thread 管理。
 
 ## 防重复与失败处理

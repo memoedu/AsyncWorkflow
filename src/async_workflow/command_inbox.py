@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import re
 from pathlib import Path
 from uuid import UUID
@@ -18,7 +19,11 @@ from openai_codex.client import CodexClient
 from openai_codex.generated.v2_all import ReasoningEffort
 from prefect import flow
 from prefect.client.orchestration import get_client
+from prefect.client.schemas.schedules import IntervalSchedule
 from prefect.deployments import run_deployment
+from prefect.deployments.runner import RunnerDeployment
+from prefect.exceptions import ObjectNotFound
+from prefect.utilities.asyncutils import sync_compatible
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import remnote
@@ -347,13 +352,81 @@ def scan_once(cfg, settings):
     return report
 
 
+class CommandScanDeployment(RunnerDeployment):
+    """Attach the Windows runner to the server's existing interval on restart."""
+
+    async def aapply(self, *args, **kwargs):
+        if args or kwargs or len(self.schedules or []) != 1:
+            return await super().aapply(*args, **kwargs)
+        requested = self.schedules[0]
+        if not isinstance(requested.schedule, IntervalSchedule):
+            return await super().aapply()
+        async with get_client() as client:
+            try:
+                registered = await client.read_deployment_by_name(self.full_name)
+            except ObjectNotFound:
+                return await super().aapply()
+            if not self._same_local_definition(registered):
+                # Apply a changed flow template without replacing the server's schedules.
+                schedules = self.schedules
+                try:
+                    self.schedules = None
+                    self.model_fields_set.discard("schedules")
+                    await super().aapply()
+                finally:
+                    self.schedules = schedules
+                registered = await client.read_deployment(registered.id)
+            # Even an unchanged deployment PATCH deletes already queued automatic runs.
+            await self._reconcile_interval(client, registered, requested)
+            return registered.id
+
+    @sync_compatible
+    async def apply(self, *args, **kwargs):
+        return await self.aapply(*args, **kwargs)
+
+    async def _reconcile_interval(self, client, registered, requested):
+        if self.paused and not registered.paused:
+            await client.pause_deployment(registered.id)
+        if not registered.schedules:
+            await client.create_deployment_schedules(registered.id, [requested])
+        elif len(registered.schedules) == 1 and isinstance(registered.schedules[0].schedule, IntervalSchedule):
+            current = registered.schedules[0]
+            # The local configuration specifies a duration. The server owns the clock phase.
+            schedule = requested.schedule.model_copy(update={"anchor_date": current.schedule.anchor_date})
+            if schedule != current.schedule:
+                await client.update_deployment_schedule(registered.id, current.id, schedule=schedule)
+        else:
+            logging.getLogger(__name__).info("Keeping the server-managed schedules for %s", self.full_name)
+        if not self.paused and registered.paused:
+            await client.resume_deployment(registered.id)
+
+    def _same_local_definition(self, registered):
+        fields = {"name", "entrypoint", "description", "tags", "parameters", "job_variables",
+                  "concurrency_options", "enforce_parameter_schema"}
+        saved_fields = registered.model_dump(include=fields)
+        # Prefect 3.8.7 can serialize an absent description as text on first creation.
+        if self.description is None and saved_fields["description"] == "None":
+            saved_fields["description"] = None
+        limit = registered.global_concurrency_limit
+        actual_limit = limit.limit if limit is not None else registered.concurrency_limit
+        return (
+            self.model_dump(include=fields) == saved_fields
+            and actual_limit == self.concurrency_limit
+            and (limit is None or limit.active)
+            and registered.parameter_openapi_schema == scan_commands.parameters.model_dump(exclude_unset=True)
+            and Path(registered.path or ".").resolve() == Path.cwd().resolve()
+            and not registered.work_pool_name
+            and not registered.pull_steps
+        )
+
+
 def deployments():
     cfg = Settings.load()
     if not (cfg.root / 'command-inbox.json').is_file():
         return []
     settings = CommandSettings.load(cfg)
-    return [scan_commands.to_deployment(name='local', interval=settings.interval_seconds,
-                                       paused=not settings.enabled, concurrency_limit=1),
+    return [CommandScanDeployment.from_flow(scan_commands, name='local', interval=settings.interval_seconds,
+                                            paused=not settings.enabled, concurrency_limit=1),
             deliver_command.to_deployment(name='local', concurrency_limit=4)]
 
 
