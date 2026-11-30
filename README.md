@@ -134,3 +134,11 @@ FUN-ASR 的已退出失败进程可持续重试；活进程不并发重启，超
 小米账户已扫码成功并核验云端访问；按明确账户 ID 绑定，保留旧失效账户。五分钟音频下载任务已启动，440 条历史录音基线已保存，全部原名、字节数与 SHA-1 一致；该下载器的录音路径使用全量元数据枚举及已有文件跳过，不能把相册的游标增量能力推广到录音。已按真实样本补齐月-日-年文件名格式。自动处理入口按用户 2026-10-07 授权开启；监控启动时扫描一次，此后每半小时扫描，文件变化不提前触发处理。仍需观察下一条真实新增手机录音上传到归档的完整链路。目标不确定的低优先级 RemNote 清单后置，明确指向既有 Thread 名称的完整解析尚未完成。
 
 完整 Spec 位于 `D:/Artifacts/AsyncWorkflow/2026-10-02/02-架构与规格草案.md`。最新修订验收为 `D:/Artifacts/AsyncWorkflow/2026-10-03/revision-2/修订验收.md`；此前部署和 App Server 验收保留在 `2026-10-02/05-部署与验收.md`、`06-AppServer-实测.md`。
+### 录屏和录音的云下载宿主
+
+原 `xiaomi` 启动角色可通过现有固定主机密钥 SSH 连接把下载交给 Mac。Mac 保存同版下载器的原数据库、两个任务的历史和下载完成记录，按各任务原时间运行。Windows 仍通过回环的 43140 查询同一份数据库对应的 API，录音和录屏消费者继续扫描自己的原输入目录。
+
+- Mac 由 launchd 调用 `xiaomi_handoff.py --config <state.json> serve --binary <binary>`。配置包含下载器数据库绝对路径 `database`、切换前最后一条下载明细的 ID `baseline_detail_id` 和按任务 ID 指定的本机绝对目录 `roots`。数据库旁的 `owner` 必须为 `mac`，启用的任务与路由及下载路径须一致。
+- Windows 的原 `xiaomi` 任务读取运行目录的 `xiaomi-owner.json`。设置 `owner: mac` 后，配置给出 SSH 主机别名 `ssh_host`、Mac 上 Python、程序和配置的绝对路径 `remote_python`、`remote_worker`、`remote_config`，以及按相同任务 ID 指定的 Windows 原输入目录 `roots`。启用该模式前，先停原下载器、取得停写快照，再写入 `xiaomi/cutover-frozen` 并按原入口恢复。
+- Windows 只领取 Mac 已取得下载和云端校验回执的文件。先在同一卷校验传输，再以原相对路径和修改时间交给消费者。`xiaomi/received.json` 记录已领取内容，`xiaomi/handoff-status.json` 记录最近交接状态。原任务的空班次与下载失败仍从下载器原回执回读。
+- 切回 Windows 时先停止 Mac 领取，再核对 Mac 新增回执、Windows 领取状态与原数据库。归属切换完成后，恢复 Windows 本机配置并移除停写标记。历史任务 ID 和校验进度用于保持原有去重。

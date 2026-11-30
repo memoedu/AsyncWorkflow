@@ -117,6 +117,10 @@ def run_prefect_tunnel(host, output, port=4200):
 
 def run_service(role, runtime, temporary, output):
     if role == 'xiaomi':
+        from async_workflow.xiaomi_handoff import run_mac_owner, windows_owner
+        owner = windows_owner(runtime)
+        if owner:
+            return run_mac_owner(owner, runtime, output)
         os.environ.update(SERVER_PORT='43140', APP_DB_PATH=str(runtime/'xiaomi'/'xiaomi.db'))
         return subprocess.run([
             r'D:\Applications\XiaomiAlbumSyncer\xiaomi-album-syncer-windows-x64-v0.19.1.exe',
