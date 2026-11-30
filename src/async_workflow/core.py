@@ -107,6 +107,7 @@ class Settings(BaseModel):
     # Unset overrides inherit the existing writing/default generation settings.
     refinement_non_writing_model: str | None = None
     refinement_non_writing_reasoning: Literal['none', 'low', 'medium', 'high'] | None = None
+    refinement_deepseek_fallback: bool = True
     openai_env_file: Path = Path('D:/AppData/OpenAI/.env.local')
     asr_provider: Literal["funasr", "bailian"] = "funasr"
     asr_model: str = "fun-asr-realtime"

@@ -1,7 +1,4 @@
-"""Writing-aware refinement. Decisions and generation use official OpenAI APIs.
-
-No execution, archival, audio upload, or provider fallback occurs in this module.
-"""
+"""Writing-aware refinement over the configured model routes."""
 from __future__ import annotations
 
 import json
@@ -14,6 +11,7 @@ from filelock import FileLock
 
 from .core import Attention, atomic, digest, now, read_json
 from .markdown import compile_recording_outline
+from . import refinement_provider as transport
 
 VERSION = 'writing-aware-openai-v1'
 DECISION_MODEL = 'gpt-6-luna'
@@ -103,16 +101,30 @@ def writing_instructions(*, dictation=False):
 
 def request(cfg, endpoint, payload):
     from openai import OpenAI, OpenAIError
+    key = credential(cfg)
+    alternate = transport.deepseek_key(cfg)
+    primary, account = transport.pick_primary(key, alternate)
     try:
-        # The pinned SDK predates Decisions; its public generic POST surface
-        # sends the documented REST request without replacing the SDK/runtime.
-        with OpenAI(api_key=credential(cfg), base_url='https://api.openai.com/v1',
-                    timeout=180, max_retries=2) as api:
-            return api.post(endpoint, body=payload, cast_to=dict)
+        if primary:
+            try:
+                with OpenAI(api_key=key, base_url=transport.OPENAI, timeout=180, max_retries=0) as api:
+                    raw = api.post(endpoint, body=payload, cast_to=dict)
+            except OpenAIError as exc:
+                if not alternate or not transport.credits_exhausted(exc):
+                    transport.record_primary(account)
+                    raise
+                transport.record_primary(account, exhausted=True)
+            else:
+                transport.record_primary(account, success=True)
+                return raw
+        with OpenAI(api_key=alternate, base_url=transport.DEEPSEEK, timeout=180, max_retries=0) as api:
+            raw = api.post('/responses', body=transport.fallback_payload(endpoint, payload), cast_to=dict)
+        return fallback_result(endpoint, raw)
     except OpenAIError as exc:
         status = getattr(exc, 'status_code', None)
         suffix = str(status) if isinstance(status, int) else 'transport'
-        raise Attention('openai_refinement_' + endpoint.strip('/') + '_' + suffix) from None
+        provider = 'openai' if primary and not alternate else 'model'
+        raise Attention(provider + '_refinement_' + endpoint.strip('/') + '_' + suffix) from None
 
 
 def _probability(value):
@@ -120,8 +132,29 @@ def _probability(value):
             and math.isfinite(value) and 0 <= value <= 1)
 
 
+def fallback_result(endpoint, raw):
+    if not isinstance(raw, dict) or raw.get('model') not in transport.MODELS:
+        raise Attention('refinement_deepseek_model_mismatch')
+    raw = {**raw, 'refinement_provider': 'deepseek_api'}
+    if endpoint != '/decisions':
+        return raw
+    try:
+        selection = json.loads(output_text(raw))
+        choice = selection['choice']
+        probabilities = selection['probabilities']
+        confidence = selection['confidence']
+        if not isinstance(choice, str) or not _probability(confidence) or probabilities[choice] != confidence:
+            raise ValueError
+        answer = {'type': 'choice', 'name': 'refinement_style', 'choice': choice, 'confidence': confidence,
+                  'probabilities': [{'value': name, 'probability': value} for name, value in probabilities.items()]}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise Attention('refinement_deepseek_decision_invalid') from None
+    return {**raw, 'answers': [answer]}
+
+
 def validate_decision(raw):
-    if not isinstance(raw, dict) or raw.get('model') != DECISION_MODEL:
+    if not isinstance(raw, dict) or (raw.get('model') != DECISION_MODEL
+            and not (raw.get('refinement_provider') == 'deepseek_api' and raw.get('model') == 'deepseek-flash')):
         raise Attention('refinement_decision_model_mismatch')
     answers = raw.get('answers')
     if not isinstance(answers, list) or len(answers) != 1:
@@ -157,7 +190,7 @@ def validate_decision(raw):
 def usage(cfg, operation, raw, seconds):
     with FileLock(str(cfg.root / 'locks/model-usage.lock')):
         with (cfg.root / 'model-usage.jsonl').open('a', encoding='utf-8') as output:
-            output.write(json.dumps({'at': now(), 'operation': operation, 'provider': 'openai_api',
+            output.write(json.dumps({'at': now(), 'operation': operation, 'provider': raw.get('refinement_provider', 'openai_api'),
                 'model': raw.get('model'), 'usage': raw.get('usage', {}), 'seconds': seconds}) + '\n')
 
 
@@ -224,13 +257,13 @@ def generate(cfg, text, instructions, *, route, decision_receipt=None):
             'max_output_tokens': MAX_OUTPUT_TOKENS, 'truncation': 'disabled'})
         seconds = time.monotonic() - started
         atomic(cfg.root / 'model-attempts' / ('refine-' + digest(text + json.dumps(raw, sort_keys=True)) + '.json'),
-            {'operation': 'refine', 'provider': 'openai_api', 'route': route,
+            {'operation': 'refine', 'provider': raw.get('refinement_provider', 'openai_api'), 'route': route,
              'decision_receipt': decision_receipt, 'policy_identity': identity(cfg),
-             'generation_model': model, 'generation_reasoning': reasoning,
+             'generation_model': raw.get('model'), 'generation_reasoning': reasoning,
              'source': text, 'prompt_sha256': digest(instructions), 'response': raw,
              'seconds': seconds, 'at': now()})
         usage(cfg, 'refine', raw, seconds)
-        if raw.get('model') != model:
+        if not valid_generation_model(raw, model):
             raise Attention('refinement_generation_model_mismatch')
         value = output_text(raw)
         try:
@@ -241,6 +274,12 @@ def generate(cfg, text, instructions, *, route, decision_receipt=None):
             # Retry from the original source; never use a lossy candidate as source.
             inputs = [inputs[0], {'role': 'user', 'content':
                 '上次输出未通过格式校验。请重新从原始素材整理，严格输出一个 # 标题及 - 层级列表；保留原信息和语气。'}]
+
+
+def valid_generation_model(raw, primary_model):
+    if raw.get('refinement_provider') == 'deepseek_api':
+        return raw.get('model') in transport.MODELS
+    return raw.get('model') == primary_model
 
 
 def refine(cfg, text, *, preset=''):

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from .core import Settings, Attention, atomic, digest, now, read_json
 from . import refinement as policy
+from . import refinement_provider as transport
 from .markdown import parse_outline
 
 VERSION = 'dictation-openai-v3'
@@ -90,13 +91,35 @@ def compile_bullets(value):
 
 async def api_post(cfg, endpoint, payload, *, http_client=None):
     from openai import AsyncOpenAI, OpenAIError
-    try:
-        api = AsyncOpenAI(api_key=policy.credential(cfg), base_url='https://api.openai.com/v1',
+    key = policy.credential(cfg)
+    alternate = transport.deepseek_key(cfg)
+
+    async def send(base, credential, path, body):
+        api = AsyncOpenAI(api_key=credential, base_url=base,
                           timeout=DEADLINE_SECONDS, max_retries=0, http_client=http_client)
         if http_client is not None:
-            return await api.post(endpoint, body=payload, cast_to=dict)
+            return await api.post(path, body=body, cast_to=dict)
         async with api:
-            return await api.post(endpoint, body=payload, cast_to=dict)
+            return await api.post(path, body=body, cast_to=dict)
+
+    primary, account = transport.pick_primary(key, alternate)
+    try:
+        if primary:
+            try:
+                result = await send(transport.OPENAI, key, endpoint, payload)
+            except OpenAIError as exc:
+                if not alternate or not transport.credits_exhausted(exc):
+                    transport.record_primary(account)
+                    raise
+                transport.record_primary(account, exhausted=True)
+            except asyncio.CancelledError:
+                transport.record_primary(account)
+                raise
+            else:
+                transport.record_primary(account, success=True)
+                return result
+        raw = await send(transport.DEEPSEEK, alternate, '/responses', transport.fallback_payload(endpoint, payload))
+        return policy.fallback_result(endpoint, raw)
     except OpenAIError as exc:
         status = getattr(exc, 'status_code', None)
         raise Attention('dictation_openai_' + (str(status) if isinstance(status, int) else 'transport')) from None
@@ -113,7 +136,7 @@ async def refine(cfg, text, post=api_post):
         'input': [{'role': 'user', 'content': json.dumps({'recording_transcript': text}, ensure_ascii=False)}],
         'store': False, 'truncation': 'disabled', 'max_output_tokens': policy.MAX_OUTPUT_TOKENS,
         'reasoning': {'effort': reasoning}})
-    if generated.get('model') != model:
+    if not policy.valid_generation_model(generated, model):
         raise Attention('dictation_generation_model_mismatch')
     output = compile_bullets(policy.output_text(generated))
     return output, {'decision': choice, 'decision_response': raw,
