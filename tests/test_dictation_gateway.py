@@ -86,6 +86,36 @@ def test_native_compatibility_json_and_sse_preserve_exact_tail(cfg, backend):
     assert len(calls) == 2  # Successful retry reuses the content-addressed result.
 
 
+def test_live_adapter_reuses_http_pool_across_stages_and_requests(cfg, monkeypatch):
+    import httpx2
+    import openai
+
+    calls = []
+
+    async def reply(request):
+        calls.append(request.url.path)
+        if request.url.path == '/v1/decisions':
+            return httpx2.Response(200, json=decision())
+        return httpx2.Response(200, json={'status': 'completed', 'model': cfg.refinement_model,
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '- 合成结果'}]}]})
+
+    upstream = openai.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(reply))
+    monkeypatch.setattr(openai, 'DefaultAsyncHttpxClient', lambda **kwargs: upstream)
+    monkeypatch.setattr(r, 'credential', lambda _: 'synthetic-openai-key')
+    with TestClient(g.create_app(lambda: cfg)) as client:
+        for text in ('第一条新录音', '第二条新录音'):
+            assert client.post('/v1/chat/completions', json=body(text), headers=HEADERS).status_code == 200
+            assert not upstream.is_closed
+    assert upstream.is_closed
+    assert calls == ['/v1/decisions', '/v1/responses'] * 2
+    receipts = list((cfg.root/'dictation/receipts').glob('*.json'))
+    assert len(receipts) == 2
+    for path in receipts:
+        receipt = json.loads(path.read_text(encoding='utf-8'))
+        assert set(receipt['stage_seconds']) == {'decisions', 'responses'}
+        assert 0 < sum(receipt['stage_seconds'].values()) <= receipt['seconds']
+
+
 def test_auth_model_and_foreign_host_rejected_before_api(cfg, backend):
     post, calls = backend; client = TestClient(g.create_app(lambda: cfg, post))
     assert client.post('/v1/chat/completions', json=body()).status_code == 401
@@ -135,7 +165,9 @@ def test_failed_generation_is_not_cached_or_returned(cfg):
     client = TestClient(g.create_app(lambda: cfg, incomplete))
     assert client.post('/v1/chat/completions', json=body(), headers=HEADERS).status_code == 502
     assert not list((cfg.root/'dictation/receipts').glob('*.json'))
-    assert list((cfg.root/'dictation/failures').glob('*.json'))
+    failure = next((cfg.root/'dictation/failures').glob('*.json'))
+    timing = json.loads(failure.read_text(encoding='utf-8'))['stage_seconds']
+    assert set(timing) == {'decisions', 'responses'}
 
 
 def test_changed_output_cache_stops_without_model_call(cfg, backend):

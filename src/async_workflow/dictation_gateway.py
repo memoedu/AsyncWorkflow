@@ -5,6 +5,7 @@ No ASR, desktop input, task dispatch or archival is performed here.
 """
 from __future__ import annotations
 import asyncio
+from contextlib import asynccontextmanager
 import hmac
 import json
 from pathlib import Path
@@ -87,11 +88,14 @@ def compile_bullets(value):
     return text + '\n- '
 
 
-async def api_post(cfg, endpoint, payload):
+async def api_post(cfg, endpoint, payload, *, http_client=None):
     from openai import AsyncOpenAI, OpenAIError
     try:
-        async with AsyncOpenAI(api_key=policy.credential(cfg), base_url='https://api.openai.com/v1',
-                               timeout=DEADLINE_SECONDS, max_retries=0) as api:
+        api = AsyncOpenAI(api_key=policy.credential(cfg), base_url='https://api.openai.com/v1',
+                          timeout=DEADLINE_SECONDS, max_retries=0, http_client=http_client)
+        if http_client is not None:
+            return await api.post(endpoint, body=payload, cast_to=dict)
+        async with api:
             return await api.post(endpoint, body=payload, cast_to=dict)
     except OpenAIError as exc:
         status = getattr(exc, 'status_code', None)
@@ -141,8 +145,16 @@ async def until_disconnected(request, coroutine, deadline=DEADLINE_SECONDS):
         await asyncio.gather(work, watcher, return_exceptions=True)
 
 
-def create_app(settings_loader=Settings.load, post=api_post):
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+def create_app(settings_loader=Settings.load, post=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        from openai import DefaultAsyncHttpxClient
+
+        async with DefaultAsyncHttpxClient(timeout=DEADLINE_SECONDS) as client:
+            app.state.upstream_http = client
+            yield
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
     def runtime(cfg):
         return cfg.root / 'dictation'
@@ -200,20 +212,34 @@ def create_app(settings_loader=Settings.load, post=api_post):
             except (KeyError, ValueError):
                 raise HTTPException(502, 'dictation_cache_integrity_failed') from None
         else:
+            stage_seconds = {}
+
+            async def timed_post(cfg, endpoint, payload):
+                stage_started = time.monotonic()
+                try:
+                    if post is not None:
+                        return await post(cfg, endpoint, payload)
+                    return await api_post(cfg, endpoint, payload, http_client=app.state.upstream_http)
+                finally:
+                    stage_seconds[endpoint.lstrip('/')] = time.monotonic() - stage_started
+
             try:
-                output, evidence = await until_disconnected(request, refine(cfg, source, post))
+                output, evidence = await until_disconnected(request, refine(cfg, source, timed_post))
             except (Attention, ValueError) as exc:
                 atomic(runtime(cfg)/'failures'/(uuid4().hex+'.json'), {'at': now(), 'source': source,
                     'error': str(exc) if isinstance(exc, Attention) else 'dictation_format_invalid',
+                    'stage_seconds': stage_seconds, 'seconds': time.monotonic() - started,
                     'policy_identity': identity(cfg)})
                 raise HTTPException(502, 'dictation_refinement_failed') from None
             except HTTPException as exc:
                 atomic(runtime(cfg)/'failures'/(uuid4().hex+'.json'), {'at': now(), 'source': source,
-                    'error': exc.detail, 'policy_identity': identity(cfg)})
+                    'error': exc.detail, 'stage_seconds': stage_seconds, 'seconds': time.monotonic() - started,
+                    'policy_identity': identity(cfg)})
                 raise
             atomic(receipt, {'at': now(), 'source_sha256': digest(source), 'signature': signature,
                 'output': output, 'output_sha256': digest(output), 'evidence': evidence,
-                'seconds': time.monotonic()-started, 'policy_identity': identity(cfg)})
+                'stage_seconds': stage_seconds, 'seconds': time.monotonic()-started,
+                'policy_identity': identity(cfg)})
         identifier = 'chatcmpl-' + uuid4().hex
         if body.get('stream'):
             async def chunks():
