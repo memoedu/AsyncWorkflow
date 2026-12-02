@@ -4,7 +4,7 @@
 
 - 录音执行 Thread 的 WakeWire 入口与边界见 [docs/wakewire.md](docs/wakewire.md)。只替换原生 SDK 传输，保留正文、收据和其他流程；后续开发先核对该文件及现役源码。
 
-- 普通单人录音的正文整理可启用 `refinement_policy=content_routed`：GPT Luna Decisions API 判断写作/非写作，Responses API 按分支整理。OpenAI 明确报告余额耗尽时，这两项外部模型请求可用 DeepSeek 续跑。模型、共享凭据、验收和恢复见 `docs/writing-refinement.md`。语义拆分、归档路由和会议整理使用现有 Codex Exec 与 `production_model`。保留旧冻结 prompt、成功转写和已执行副作用；提示词变化不得自动重放历史结果。
+- 普通录音的本地写作判断、正文整理、语义拆分、归档路由和会议整理使用 Codex Exec。闪电说实时听写网关按独立的 OpenAI / DeepSeek 服务规则运行。提示词、缓存及切换范围见 `docs/writing-refinement.md`。
 
 Windows 本地异步录音处理：Prefect 编排，FUN-ASR 转写，按内容选择正文整理提示词，独立 RemNote 插件和官方 Codex App Server 输出。
 

@@ -82,23 +82,27 @@ def fallback_reason(error):
     return None
 
 
+def structured_decision(original):
+    question = original['questions'][0]
+    choices = [item['value'] for item in question['choices']]
+    probability = {'type': 'number'}
+    schema = {'type': 'object', 'additionalProperties': False,
+              'required': ['choice', 'confidence', 'probabilities'],
+              'properties': {'choice': {'type': 'string', 'enum': choices}, 'confidence': probability,
+                             'probabilities': {'type': 'object', 'required': choices,
+                                               'additionalProperties': False,
+                                               'properties': dict.fromkeys(choices, probability)}}}
+    return {'input': original['input'],
+            'instructions': question['instructions'] + '\n' + json.dumps(question['choices'], ensure_ascii=False)
+            + '\n输出选择、置信度和各选项概率。所有概率合计为 1。置信度须等于所选项概率。',
+            'text': {'format': {'type': 'json_schema', 'name': 'refinement_style',
+                                'strict': True, 'schema': schema}},
+            'max_output_tokens': 2048, 'store': False}
+
+
 def fallback_payload(endpoint, original):
     if endpoint == '/decisions':
-        question = original['questions'][0]
-        choices = [item['value'] for item in question['choices']]
-        probability = {'type': 'number'}
-        schema = {'type': 'object', 'additionalProperties': False,
-                  'required': ['choice', 'confidence', 'probabilities'],
-                  'properties': {'choice': {'type': 'string', 'enum': choices}, 'confidence': probability,
-                                 'probabilities': {'type': 'object', 'required': choices,
-                                                   'additionalProperties': False,
-                                                   'properties': dict.fromkeys(choices, probability)}}}
-        return {'model': 'deepseek-flash', 'input': original['input'],
-                'instructions': question['instructions'] + '\n' + json.dumps(question['choices'], ensure_ascii=False)
-                + '\n输出选择、置信度和各选项概率。所有概率合计为 1。置信度须等于所选项概率。',
-                'text': {'format': {'type': 'json_schema', 'name': 'refinement_style',
-                                    'strict': True, 'schema': schema}},
-                'max_output_tokens': 2048, 'store': False}
+        return {**structured_decision(original), 'model': 'deepseek-flash'}
     body = {key: value for key, value in original.items() if key not in ('reasoning', 'truncation')}
     if original.get('reasoning', {}).get('effort') == 'high':
         return {**body, 'model': 'deepseek-v4-pro', 'reasoning': {'effort': 'high'}}

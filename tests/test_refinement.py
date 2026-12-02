@@ -237,3 +237,37 @@ def test_canary_models(cfg, monkeypatch, tmp_path):
     assert len(generation)==2
     assert all(b['model']=='gpt-6.1-sol' and b['reasoning']=={'effort':'medium'} for b in generation)
     assert result['generation_model']=='gpt-6.1-sol' and result['ok']
+
+
+def test_recording_calls_use_completed_cli_results_and_preserve_effort(cfg, monkeypatch):
+    import json
+    calls = []
+    def raw(messages, **options):
+        calls.append((messages, options))
+        content = json.dumps({'choice': 'non_writing', 'confidence': 0.95,
+                              'probabilities': {'non_writing': 0.95, 'writing': 0.04, 'uncertain': 0.01}})
+        receipt = {'completed_event': True}
+        if 'codex_output_schema' in options:
+            receipt['output_schema_sha256'] = 'fixture'
+        else:
+            receipt['reasoning_effort'] = options['codex_reasoning_effort']
+            content = '# 标题\\n- 分条内容'
+        return {'provider': 'codex_exec', 'model': r.DECISION_MODEL, 'transport': receipt,
+                'choices': [{'message': {'content': content}}]}
+    from types import SimpleNamespace
+    monkeypatch.setattr(splitter, 'client', lambda cfg, model: SimpleNamespace(raw=raw))
+    monkeypatch.setattr(r, 'credential', lambda *a: pytest.fail('unexpected API credential lookup'))
+    assert '分条内容' in r.refine(cfg, '一段独立的测试材料。')
+    assert calls[0][1]['codex_output_schema']['additionalProperties'] is False
+    assert calls[1][1]['codex_reasoning_effort'] == cfg.refinement_reasoning
+    assert all(json.loads(line)['provider'] == 'codex_exec' for line in
+               (cfg.root/'model-usage.jsonl').read_text(encoding='utf-8').splitlines())
+
+
+def test_incomplete_cli_generation_stops_without_api_retry(cfg, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(splitter, 'client', lambda cfg, model: SimpleNamespace(raw=lambda *a, **kw: {
+        'provider': 'codex_exec', 'model': model, 'transport': {'completed_event': False}}))
+    monkeypatch.setattr(r, 'credential', lambda *a: pytest.fail('unexpected API fallback'))
+    with pytest.raises(Attention, match='recording_codex_incomplete'):
+        r.refine(cfg, '独立测试。', preset='writing')
