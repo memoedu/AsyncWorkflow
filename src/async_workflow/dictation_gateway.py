@@ -108,10 +108,10 @@ async def api_post(cfg, endpoint, payload, *, http_client=None):
             try:
                 result = await send(transport.OPENAI, key, endpoint, payload)
             except OpenAIError as exc:
-                if not alternate or not transport.credits_exhausted(exc):
-                    transport.record_primary(account)
+                reason = transport.fallback_reason(exc) if alternate else None
+                transport.record_primary(account, exhausted=reason == 'balance')
+                if reason is None:
                     raise
-                transport.record_primary(account, exhausted=True)
             except asyncio.CancelledError:
                 transport.record_primary(account)
                 raise

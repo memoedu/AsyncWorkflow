@@ -127,6 +127,24 @@ def test_api_error_is_not_a_content_route(cfg, monkeypatch):
         r.refine(cfg, 'Synthetic source')
 
 
+@pytest.mark.parametrize('status,code,kind,wait,reason', [
+    (429, 'insufficient_quota', 'insufficient_quota', None, 'balance'),
+    (429, 'rate_limit_exceeded', 'tokens', '300', 'token_limit'),
+    (429, 'rate_limit_exceeded', 'tokens', '37403', 'token_limit'),
+    (429, 'rate_limit_exceeded', 'tokens', '299', None),
+    (429, 'rate_limit_exceeded', 'requests', '37403', None),
+    (429, 'rate_limit_exceeded', 'tokens', 'tomorrow', None),
+    (401, 'rate_limit_exceeded', 'tokens', '37403', None),
+])
+def test_refinement_fallback_distinguishes_long_token_limit_from_general_errors(status, code, kind, wait, reason):
+    from types import SimpleNamespace
+
+    body = {'error': {'code': code, 'type': kind}}
+    response = SimpleNamespace(headers={'retry-after': wait} if wait else {})
+    error = SimpleNamespace(status_code=status, body=body, response=response)
+    assert r.transport.fallback_reason(error) == reason
+
+
 def test_switch_and_generation_prompt_invalidate_outline_cache(cfg, monkeypatch):
     store = Manifest(cfg, 'a'*64); calls = []
     produce = lambda text: calls.append(text) or '# Preserved\n- Original words'
