@@ -35,7 +35,7 @@
 
 每个决定保存模型原始选择、概率分布、confidence、实际路线、耗时、用量和来源哈希；生成记录保存所用提示词哈希、实际响应及决定收据。记录都在仓库外。相同输入与决策规则复用已验证决定；正文缓存同时绑定提示词、决策规则、生成模型和推理配置。
 
-OpenAI 返回余额耗尽时，正文整理及听写通过 DeepSeek Responses 续跑。同一进程随后暂用 DeepSeek，有请求时每 15 分钟放行一次 OpenAI 探测。分类回退使用严格 JSON 并沿用概率、置信度和写作保护校验。收据记录实际模型。设置 `refinement_deepseek_fallback: false` 可关闭回退。普通限流、请求错误、拒绝、非法输出和未完成响应仍在原入口报告。格式错误只从原始转写重新生成。
+OpenAI 返回余额耗尽时，正文整理及听写通过 DeepSeek Responses 续跑。同一进程随后暂用 DeepSeek，有请求时每 15 分钟放行一次 OpenAI 探测。若 OpenAI 确认触发令牌限额，且 `Retry-After` 明示至少五分钟，仅该次请求改走已配置的 DeepSeek。分类和正文生成各自检查可用性，小请求仍优先使用 OpenAI。分类回退使用严格 JSON 并沿用概率、置信度和写作保护校验。收据记录实际模型。设置 `refinement_deepseek_fallback: false` 可关闭回退。短时限流、请求次数限流、请求错误、拒绝、非法输出和未完成响应仍在原入口报告。格式错误只从原始转写重新生成。
 
 原 `refine.md` 与其校验哈希保留。恢复时将 `refinement_policy` 改回 `legacy`，按现有 `scripts/restart-services.ps1` 重载 runner/watcher。新旧正文缓存相互隔离；已接受的 segments 和已完成副作用继续复用，不因切换路由重放。会议路线继续用原冻结提示词。
 

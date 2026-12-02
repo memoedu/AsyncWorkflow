@@ -1,4 +1,4 @@
-"""Balance-gated routing for the existing external refinement requests."""
+"""Availability-gated routing for the existing external refinement requests."""
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ from .auth import user_env
 OPENAI = 'https://api.openai.com/v1'
 DEEPSEEK = 'https://api.deepseek.com/v1'
 QUOTA_CODES = {'credit_balance_exhausted', 'insufficient_quota'}
+LONG_TOKEN_WAIT_SECONDS = 300
 MODELS = {'deepseek-flash', 'deepseek-v4-pro'}
 _lock = Lock()
 _accounts = {}
@@ -62,6 +63,23 @@ def credits_exhausted(error):
         body = body['error']
     code = getattr(error, 'code', None) or (body.get('code') or body.get('type') if isinstance(body, dict) else None)
     return isinstance(code, str) and code in QUOTA_CODES
+
+
+def fallback_reason(error):
+    if credits_exhausted(error):
+        return 'balance'
+    if getattr(error, 'status_code', None) != 429:
+        return None
+    body = getattr(error, 'body', None)
+    if isinstance(body, dict) and isinstance(body.get('error'), dict):
+        body = body['error']
+    if not isinstance(body, dict) or body.get('code') != 'rate_limit_exceeded' or body.get('type') != 'tokens':
+        return None
+    response = getattr(error, 'response', None)
+    wait = response.headers.get('retry-after', '') if response is not None else ''
+    if wait.isascii() and wait.isdecimal() and len(wait) <= 10 and int(wait) >= LONG_TOKEN_WAIT_SECONDS:
+        return 'token_limit'
+    return None
 
 
 def fallback_payload(endpoint, original):

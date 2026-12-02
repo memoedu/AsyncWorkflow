@@ -110,10 +110,10 @@ def request(cfg, endpoint, payload):
                 with OpenAI(api_key=key, base_url=transport.OPENAI, timeout=180, max_retries=0) as api:
                     raw = api.post(endpoint, body=payload, cast_to=dict)
             except OpenAIError as exc:
-                if not alternate or not transport.credits_exhausted(exc):
-                    transport.record_primary(account)
+                reason = transport.fallback_reason(exc) if alternate else None
+                transport.record_primary(account, exhausted=reason == 'balance')
+                if reason is None:
                     raise
-                transport.record_primary(account, exhausted=True)
             else:
                 transport.record_primary(account, success=True)
                 return raw
