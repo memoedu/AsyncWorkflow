@@ -17,15 +17,11 @@ async def doctor(cfg):
     result['refinement'] = {'policy': cfg.refinement_policy}
     if cfg.refinement_policy == 'content_routed':
         from . import refinement
-        try:
-            configured = bool(refinement.credential(cfg))
-        except Attention:
-            configured = False
         result['refinement'].update(decision_model=refinement.DECISION_MODEL,
-            generation_model=cfg.refinement_model, provider='openai_api',
+            generation_model=cfg.refinement_model, provider='codex_exec',
             generation_profiles={route: dict(zip(('model', 'reasoning'), refinement.generation_settings(cfg, route)))
                                  for route in ('writing', 'non_writing')},
-            credential_available=configured, identity=refinement.identity(cfg))
+            codex_available=result['codex'], identity=refinement.identity(cfg))
     try:
         async with connection(cfg) as session:
             result["remnote"] = await call(session, "status")

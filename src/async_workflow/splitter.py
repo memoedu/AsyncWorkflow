@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -215,13 +216,20 @@ def extract_content(settings: Settings, item: dict) -> dict:
             'control_spans':result['control_spans'], 'content_span_basis':'block'}
 
 
-def client(settings: Settings):
+def client(settings: Settings, *, model=None):
+    import os
     import sys
-    path = 'D:/Projects/渐进阅读工作流/standard-preprocessing'
+    # Editable installations use sibling checkouts on both hosts.
+    root = Path(os.environ.get('PR_READING_WORKFLOW_ROOT') or
+                Path(__file__).resolve().parents[3] /
+                ('渐进阅读工作流' if os.name == 'nt' else 'progressive-reading-workflow'))
+    path = str(root / 'standard-preprocessing')
+    if not (Path(path) / 'batch_transport.py').is_file():
+        raise Attention('recording_codex_transport_missing')
     if path not in sys.path:
         sys.path.insert(0, path)
     from batch_transport import BatchClient
-    return BatchClient(model=settings.production_model)
+    return BatchClient(model=model or settings.production_model)
 
 
 def record_usage(settings, operation, response):

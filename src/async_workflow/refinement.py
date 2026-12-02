@@ -14,6 +14,7 @@ from .markdown import compile_recording_outline
 from . import refinement_provider as transport
 
 VERSION = 'writing-aware-openai-v1'
+OFFLINE_TRANSPORT = 'codex-exec-recording/v1'
 DECISION_MODEL = 'gpt-6-luna'
 MIN_NON_WRITING_CONFIDENCE = 0.75
 MAX_OUTPUT_TOKENS = 32768
@@ -50,7 +51,7 @@ def generation_settings(cfg, route):
 
 
 def identity(cfg):
-    return digest(json.dumps({'version': VERSION, 'decision': decision_identity(),
+    return digest(json.dumps({'version': VERSION, 'transport': OFFLINE_TRANSPORT, 'decision': decision_identity(),
                              'model': cfg.refinement_model, 'reasoning': cfg.refinement_reasoning,
                              'non_writing_generation': generation_settings(cfg, 'non_writing'),
                              'max_output_tokens': MAX_OUTPUT_TOKENS,
@@ -100,31 +101,36 @@ def writing_instructions(*, dictation=False):
 
 
 def request(cfg, endpoint, payload):
-    from openai import OpenAI, OpenAIError
-    key = credential(cfg)
-    alternate = transport.deepseek_key(cfg)
-    primary, account = transport.pick_primary(key, alternate)
+    from .splitter import client
+
+    model = payload['model']
+    options = {}
+    if endpoint == '/decisions':
+        question = transport.structured_decision(payload)
+        messages = [{'role': 'system', 'content': question['instructions']},
+                    {'role': 'user', 'content': payload['input']}]
+        options['codex_output_schema'] = question['text']['format']['schema']
+    elif endpoint == '/responses':
+        messages = [{'role': 'system', 'content': payload['instructions']}, *payload['input']]
+        options['codex_reasoning_effort'] = payload['reasoning']['effort']
+    else:
+        raise ValueError('unknown_recording_operation')
+
     try:
-        if primary:
-            try:
-                with OpenAI(api_key=key, base_url=transport.OPENAI, timeout=180, max_retries=0) as api:
-                    raw = api.post(endpoint, body=payload, cast_to=dict)
-            except OpenAIError as exc:
-                reason = transport.fallback_reason(exc) if alternate else None
-                transport.record_primary(account, exhausted=reason == 'balance')
-                if reason is None:
-                    raise
-            else:
-                transport.record_primary(account, success=True)
-                return raw
-        with OpenAI(api_key=alternate, base_url=transport.DEEPSEEK, timeout=180, max_retries=0) as api:
-            raw = api.post('/responses', body=transport.fallback_payload(endpoint, payload), cast_to=dict)
-        return fallback_result(endpoint, raw)
-    except OpenAIError as exc:
-        status = getattr(exc, 'status_code', None)
-        suffix = str(status) if isinstance(status, int) else 'transport'
-        provider = 'openai' if primary and not alternate else 'model'
-        raise Attention(provider + '_refinement_' + endpoint.strip('/') + '_' + suffix) from None
+        raw = client(cfg, model=model).raw(messages, max_tokens=payload.get('max_output_tokens', 2048), **options)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise Attention('recording_codex_failed') from exc
+    receipt = raw.get('transport', {})
+    if (raw.get('provider') != 'codex_exec' or raw.get('model') != model
+            or receipt.get('completed_event') is not True
+            or (endpoint == '/responses' and receipt.get('reasoning_effort') != options['codex_reasoning_effort'])
+            or (endpoint == '/decisions' and not receipt.get('output_schema_sha256'))):
+        raise Attention('recording_codex_incomplete')
+    value = raw['choices'][0]['message']['content']
+    result = {'model': model, 'status': 'completed', 'refinement_provider': 'codex_exec',
+              'transport': receipt, 'usage': raw.get('usage', {}),
+              'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': value}]}]}
+    return structured_choice(result) if endpoint == '/decisions' else result
 
 
 def _probability(value):
@@ -136,8 +142,10 @@ def fallback_result(endpoint, raw):
     if not isinstance(raw, dict) or raw.get('model') not in transport.MODELS:
         raise Attention('refinement_deepseek_model_mismatch')
     raw = {**raw, 'refinement_provider': 'deepseek_api'}
-    if endpoint != '/decisions':
-        return raw
+    return structured_choice(raw) if endpoint == '/decisions' else raw
+
+
+def structured_choice(raw):
     try:
         selection = json.loads(output_text(raw))
         choice = selection['choice']
@@ -148,7 +156,7 @@ def fallback_result(endpoint, raw):
         answer = {'type': 'choice', 'name': 'refinement_style', 'choice': choice, 'confidence': confidence,
                   'probabilities': [{'value': name, 'probability': value} for name, value in probabilities.items()]}
     except (ValueError, TypeError, KeyError, AttributeError):
-        raise Attention('refinement_deepseek_decision_invalid') from None
+        raise Attention('refinement_structured_decision_invalid') from None
     return {**raw, 'answers': [answer]}
 
 
@@ -198,7 +206,7 @@ def decide(cfg, text):
     if not text.strip():
         raise Attention('refinement_source_empty')
     cfg.prepare()
-    signature = digest(decision_identity() + text)
+    signature = digest(OFFLINE_TRANSPORT + decision_identity() + text)
     path = cfg.root / 'refinement-decisions' / (signature + '.json')
     with FileLock(str(cfg.root / 'locks' / ('refinement-' + signature + '.lock'))):
         saved = read_json(path)
