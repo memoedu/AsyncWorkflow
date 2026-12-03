@@ -91,7 +91,7 @@ Windows 本地异步录音工作流：XiaomiAlbumSyncer → Prefect → 阿里�
 
 启动项由 `scripts/install-startup.ps1` 管理，角色为 server、runner、watcher、xiaomi、remnote、dashboard。服务只监听本机。`disable` 只停止新增录音进入处理链，不中断已有任务。单独启动状态页：`pwsh -File scripts/install-startup.ps1 -Roles dashboard -Start`；前台排障可运行 `python -m async_workflow.dashboard`。
 
-Prefect 的 server、runner、watcher 使用计划任务优先级 4（普通 CPU、I/O 和内存优先级）；默认 7 在桌面负载下曾导致导入依赖和 API 响应明显停滞。三项服务的原生输出保存在 `logs/<role>.output.log`，不能只凭进程存活判断健康。Prefect 3.8.7 固定配合 SQLAlchemy 2.0.54；2.1.2 已实测触发调度批量写入的 `bulk_dml` 错误。
+Prefect 的 server、runner、watcher 使用计划任务优先级 4（普通 CPU、I/O 和内存优先级）；默认 7 在桌面负载下曾导致导入依赖和 API 响应明显停滞。runner 的原有任务每分钟提供一次启动机会，以便 Prefect API 在长时间断线后恢复时重新接单；已有实例运行时由 Windows 忽略重复启动。三项服务的原生输出保存在 `logs/<role>.output.log`，不能只凭进程存活判断健康。Prefect 3.8.7 固定配合 SQLAlchemy 2.0.54；2.1.2 已实测触发调度批量写入的 `bulk_dml` 错误。
 
 后台代码重载使用 `pwsh -NoProfile -File scripts/restart-services.ps1 -Roles runner,watcher`。它先确认无正在执行的 flow，再对准确服务进程树停止和重启，并核对 PID 创建时间；直接停止 headless conhost 的计划任务可能留下占锁的旧 Python 进程，后续子进程会因控制台失效而崩溃。该脚本只管理本流程后台服务。
 

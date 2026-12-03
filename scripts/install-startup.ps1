@@ -11,7 +11,7 @@ foreach($role in $Roles) {
   $settings.Priority=if($role -in @('server','runner','watcher')){4}else{7}
   $action=New-AsyncWorkflowServiceAction -ProjectRoot $projectRoot -Role $role
   $roleTriggers=@($trigger)
-  if($role -eq 'dictation') {
+  if($role -in @('runner','dictation')) {
     # Same task + IgnoreNew: recover after a clean exit or exhausted failure
     # retries without a second watchdog service or duplicate listener.
     $roleTriggers+=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)

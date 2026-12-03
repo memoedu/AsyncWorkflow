@@ -69,7 +69,7 @@ def test_tasks_use_native_job_host_and_preserve_trigger_contract(tmp_path, role,
     assert task['settings']['Priority'] == priority
     assert task['settings']['RestartCount'] == 3
     assert any(t['logon'] for t in task['triggers'])
-    assert any(t['interval'] == 60 for t in task['triggers']) is (role == 'dictation')
+    assert any(t['interval'] == 60 for t in task['triggers']) is (role in ('runner', 'dictation'))
 
 
 @pytest.mark.parametrize('missing', ['base', 'launcher', 'runtime', 'service'])
