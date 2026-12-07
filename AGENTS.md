@@ -47,3 +47,7 @@ Windows 本地异步录音处理：Prefect 编排，FUN-ASR 转写，按内容�
 - 密钥、音频、私人模板、冻结私人 prompt、运行数据和本机配置不得提交 Git。
 - 测试：`.venv/Scripts/python.exe -m pytest -q`；插件：`npm run check && npm test && npm run build`（在 remnote-plugin）。Windows 实际命令使用 pwsh 和进度超时工具。
 - 当前事实和待验收项见 README；完整用户 Spec 在 D:/Artifacts/AsyncWorkflow/2026-10-02/02-架构与规格草案.md。
+
+## 合并前验证
+
+向 `main` 的改动通过 PR 提交。在隔离环境运行 `python -m pytest -q`。插件使用锁定依赖并运行 `npm run check`、`npm test` 和 `npm run build`。 仅在当前候选提交的 GitHub Actions 检查 `pr-gate` 成功、没有冲突或有效的变更请求时合并。更新候选提交后重新验证。
