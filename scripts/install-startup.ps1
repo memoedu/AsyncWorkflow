@@ -7,8 +7,8 @@ $principal=New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -
 $trigger=New-ScheduledTaskTrigger -AtLogOn -User $identity
 $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Hidden
 foreach($role in $Roles) {
-  # Prefect services need normal CPU, I/O and memory priority under desktop load.
-  $settings.Priority=if($role -in @('server','runner','watcher')){4}else{7}
+  # The dictation gateway also serves interactive requests with a client deadline.
+  $settings.Priority=if($role -in @('server','runner','watcher','dictation')){4}else{7}
   $action=New-AsyncWorkflowServiceAction -ProjectRoot $projectRoot -Role $role
   $roleTriggers=@($trigger)
   if($role -in @('runner','dictation')) {
