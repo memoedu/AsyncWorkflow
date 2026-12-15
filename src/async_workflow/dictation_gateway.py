@@ -224,7 +224,8 @@ def create_app(settings_loader=Settings.load, post=None):
         signature = digest(identity(cfg) + source)
         receipt = runtime(cfg)/'receipts'/(signature+'.json')
         saved = read_json(receipt)
-        started = time.monotonic()
+        # Windows Python 3.12's monotonic clock can miss short request stages.
+        started = time.perf_counter()
         if saved:
             if (saved.get('signature') != signature or saved.get('policy_identity') != identity(cfg)
                     or saved.get('output_sha256') != digest(saved.get('output', ''))):
@@ -238,30 +239,30 @@ def create_app(settings_loader=Settings.load, post=None):
             stage_seconds = {}
 
             async def timed_post(cfg, endpoint, payload):
-                stage_started = time.monotonic()
+                stage_started = time.perf_counter()
                 try:
                     if post is not None:
                         return await post(cfg, endpoint, payload)
                     return await api_post(cfg, endpoint, payload, http_client=app.state.upstream_http)
                 finally:
-                    stage_seconds[endpoint.lstrip('/')] = time.monotonic() - stage_started
+                    stage_seconds[endpoint.lstrip('/')] = time.perf_counter() - stage_started
 
             try:
                 output, evidence = await until_disconnected(request, refine(cfg, source, timed_post))
             except (Attention, ValueError) as exc:
                 atomic(runtime(cfg)/'failures'/(uuid4().hex+'.json'), {'at': now(), 'source': source,
                     'error': str(exc) if isinstance(exc, Attention) else 'dictation_format_invalid',
-                    'stage_seconds': stage_seconds, 'seconds': time.monotonic() - started,
+                    'stage_seconds': stage_seconds, 'seconds': time.perf_counter() - started,
                     'policy_identity': identity(cfg)})
                 raise HTTPException(502, 'dictation_refinement_failed') from None
             except HTTPException as exc:
                 atomic(runtime(cfg)/'failures'/(uuid4().hex+'.json'), {'at': now(), 'source': source,
-                    'error': exc.detail, 'stage_seconds': stage_seconds, 'seconds': time.monotonic() - started,
+                    'error': exc.detail, 'stage_seconds': stage_seconds, 'seconds': time.perf_counter() - started,
                     'policy_identity': identity(cfg)})
                 raise
             atomic(receipt, {'at': now(), 'source_sha256': digest(source), 'signature': signature,
                 'output': output, 'output_sha256': digest(output), 'evidence': evidence,
-                'stage_seconds': stage_seconds, 'seconds': time.monotonic()-started,
+                'stage_seconds': stage_seconds, 'seconds': time.perf_counter() - started,
                 'policy_identity': identity(cfg)})
         identifier = 'chatcmpl-' + uuid4().hex
         if body.get('stream'):
