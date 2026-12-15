@@ -54,7 +54,7 @@ $global:result | ConvertTo-Json -Depth 6 -Compress
 
 
 @pytest.mark.parametrize('role,priority', [
-    ('dictation', 7), ('runner', 4), ('dashboard', 7),
+    ('dictation', 4), ('runner', 4), ('dashboard', 7),
 ])
 def test_tasks_use_native_job_host_and_preserve_trigger_contract(tmp_path, role, priority):
     process = registration(tmp_path, role)
