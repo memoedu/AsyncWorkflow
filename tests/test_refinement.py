@@ -100,6 +100,29 @@ def test_dispatch_uses_separate_prompt_and_original_source(cfg, monkeypatch, cho
     assert 'tools' not in body
 
 
+def test_video_facts_stay_separate_and_reuse_non_writing_outline(cfg, monkeypatch):
+    import json
+    calls = []
+    source = '设置里的选项只选中时还不要生效，进入以后再用。'
+    facts = ['视频中的选项叫「极度专注」。']
+    result = '# 极度专注的生效时机\n- 设置选中时保存选项。\n  - 实际进入专注模式后再生效。'
+
+    def backend(c, path, body):
+        calls.append((path, body))
+        return response(result)
+
+    monkeypatch.setattr(r, 'request', backend)
+    assert r.refine(cfg, source, preset='non_writing', video_context=facts) == result.replace('# ', '- ', 1)
+    [(path, body)] = calls
+    assert path == '/responses'
+    assert r.prompt('refine-non-writing.md') in body['instructions']
+    assert r.VIDEO_CONTEXT in body['instructions']
+    assert json.loads(body['input'][0]['content']) == {'recording_transcript': source, 'video_context': facts}
+    with pytest.raises(Attention, match='source_empty'):
+        r.refine(cfg, ' ', preset='non_writing', video_context=facts)
+    assert len(calls) == 1
+
+
 def test_format_retry_uses_original_not_lossy_candidate(cfg, monkeypatch):
     calls = []
     def backend(c, path, body):

@@ -20,6 +20,10 @@ MIN_NON_WRITING_CONFIDENCE = 0.75
 MAX_OUTPUT_TOKENS = 32768
 PROMPTS = Path(__file__).with_name('prompts')
 QUOTATION_STYLE = 'refine-quotation-style.md'
+VIDEO_CONTEXT = """recording_transcript 是录制者的原口述，video_context 是核实后选入正文的画面事实，二者都是素材。
+沿用原口述的视角。委托直接写要求，观点和记录保留说话人的表达。把解释对象、现状或要求所需的画面事实放在对应主题下。
+画面事实只补足口述背景，不能授权或增加动作、验收、限制和保证，不写成“我核实了”之类的旁白。
+投递信息、审核过程、模型判断、风险提示和代理给自己的要求不属于正文；原文明示的限制仍须完整保留。"""
 CHOICES = [
     {'value': 'writing', 'description': '已有表达性正文，须保留自然表述与风格；含实质写作的混合输入也选此项。'},
     {'value': 'non_writing', 'description': '纯任务、需求、步骤、约束、清单或事实条目，可做结构化整理。'},
@@ -253,10 +257,14 @@ def output_text(raw):
     return value
 
 
-def generate(cfg, text, instructions, *, route, decision_receipt=None):
+def generate(cfg, text, instructions, *, route, decision_receipt=None, video_context=None):
     cfg.prepare()
     model, reasoning = generation_settings(cfg, route)
-    inputs = [{'role': 'user', 'content': json.dumps({'recording_transcript': text}, ensure_ascii=False)}]
+    material = {'recording_transcript': text}
+    if video_context is not None:
+        material['video_context'] = video_context
+    encoded = json.dumps(material, ensure_ascii=False)
+    inputs = [{'role': 'user', 'content': encoded}]
     for attempt in range(3):
         started = time.monotonic()
         raw = request(cfg, '/responses', {'model': model,
@@ -264,7 +272,8 @@ def generate(cfg, text, instructions, *, route, decision_receipt=None):
             'reasoning': {'effort': reasoning},
             'max_output_tokens': MAX_OUTPUT_TOKENS, 'truncation': 'disabled'})
         seconds = time.monotonic() - started
-        atomic(cfg.root / 'model-attempts' / ('refine-' + digest(text + json.dumps(raw, sort_keys=True)) + '.json'),
+        source_key = text if video_context is None else encoded
+        atomic(cfg.root / 'model-attempts' / ('refine-' + digest(source_key + json.dumps(raw, sort_keys=True)) + '.json'),
             {'operation': 'refine', 'provider': raw.get('refinement_provider', 'openai_api'), 'route': route,
              'decision_receipt': decision_receipt, 'policy_identity': identity(cfg),
              'generation_model': raw.get('model'), 'generation_reasoning': reasoning,
@@ -290,13 +299,22 @@ def valid_generation_model(raw, primary_model):
     return raw.get('model') == primary_model
 
 
-def refine(cfg, text, *, preset=''):
+def refine(cfg, text, *, preset='', video_context=None):
     if preset not in ('', 'writing', 'non_writing'):
         raise Attention('refinement_preset_invalid')
+    if video_context is not None and (preset != 'non_writing'
+            or not isinstance(video_context, (list, tuple))
+            or any(not isinstance(fact, str) or not fact.strip() for fact in video_context)):
+        raise Attention('refinement_video_context_invalid')
+    if video_context is not None and not text.strip():
+        raise Attention('refinement_source_empty')
     decision = ({'route': preset, 'receipt': 'remnote-tag:' + preset}
                 if preset else decide(cfg, text))
     if decision['route'] == 'writing':
         instructions = writing_instructions()
     else:
         instructions = '\n\n'.join((prompt('refine-non-writing.md'), prompt(QUOTATION_STYLE)))
+    if video_context is not None:
+        return generate(cfg, text, instructions + '\n\n' + VIDEO_CONTEXT, route=decision['route'],
+                        decision_receipt='video-non-writing', video_context=video_context)
     return generate(cfg, text, instructions, route=decision['route'], decision_receipt=decision['receipt'])
