@@ -2,10 +2,11 @@
 import json
 from filelock import FileLock
 from .core import Attention, atomic, digest, now, read_json
-from . import remnote
+from . import remnote, classification_exclusions
 
 
-def catalog_from_snapshot(cfg, snapshot, previous, tags, preferred=None):
+def catalog_from_snapshot(cfg, snapshot, previous, tags, preferred=None, exclusions=None):
+    exclusions = exclusions if exclusions is not None else classification_exclusions.load(cfg)
     identities = {(r['kind'], r.get('remId') or r.get('templateNodeId')): r['key']
                   for r in previous.get('routes', [])}
     identities.update(preferred or {})
@@ -35,12 +36,14 @@ def catalog_from_snapshot(cfg, snapshot, previous, tags, preferred=None):
                 continue
             child_key = key('daily', child['id'])
             full = [*(path or []), child['title']]
+            if exclusions.blocks(child['id'], full):
+                continue
             routes.append({'key': child_key, 'title': child['title'][:120], 'parent': parent,
                 'kind': 'daily', 'templateNodeId': child['id'], 'path': full})
             daily(child, child_key, full)
 
     daily(snapshot['template'])
-    for doc in snapshot['documents']:
+    for doc in exclusions.documents(snapshot['documents']):
         styles = [style for style in ('writing', 'non_writing') if tags.get(style) in doc['tags']]
         routes.append({'key': key('document', doc['id']), 'title': doc['title'][:120],
             'parent': key('document', doc['parent_id']) if doc['parent_id'] else '',
@@ -57,15 +60,16 @@ async def sync_catalog(cfg, *, preferred=None):
     if not tags:
         return previous
     async with remnote.connection(cfg) as session:
+        exclusions = await classification_exclusions.for_session(cfg, session, remnote.call)
         snapshot = await remnote.call(session, 'capture_catalog',
             tag_ids=[tags[name] for name in ('writing', 'non_writing', 'automatic') if tags.get(name)],
-            template_id=cfg.template_id)
+            template_id=cfg.template_id, **exclusions.rpc_args())
     with FileLock(str(cfg.root / 'locks/capture-catalog.lock')):
         previous = read_json(cfg.root / 'capture-routes.json', {})
         history = read_json(cfg.root / 'capture-route-history.json', {'routes': []})
         registry = {r['key']: r for r in history['routes'] + previous.get('routes', [])}
         stable = {**previous, 'routes': list(registry.values())}
-        value = catalog_from_snapshot(cfg, snapshot, stable, tags, preferred)
+        value = catalog_from_snapshot(cfg, snapshot, stable, tags, preferred, exclusions)
         registry.update({r['key']: r for r in value['routes']})
         atomic(cfg.root / 'capture-route-history.json', {'routes': list(registry.values())})
         tree = snapshot['template']

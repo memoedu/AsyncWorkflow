@@ -73,6 +73,23 @@ describe('capture catalog',()=>{
     }
     expect((await f.api.captureCatalog(['writing'],'template')).documents).toEqual([]);
   });
+  it('prunes an excluded physical subtree before reading historical titles or selecting tagged roots',async()=>{
+    const f=fixture(); f.node('template',['Daily']); f.node('writing',['Writing']);
+    f.parent.isDoc=true; f.parent.tags=['writing'];
+    const old=f.node('old',['Renamed archive'],'parent'); old.isDoc=true; old.tags=['writing'];
+    const nested=f.node('nested',['Old content'],'old'); nested.isDoc=true; nested.tags=['writing'];
+    const live=f.node('live',['Current content'],'parent'); live.isDoc=true;
+    f.plugin.search={search:async()=>[nested,live,old]};
+    const source=f.plugin.richText.toString; f.plugin.richText.toString=async(value:any[])=>{
+      if(value.includes('Renamed archive')||value.includes('Old content')) throw Error('historical title was read');
+      return source(value);
+    };
+    const catalog=await f.api.captureCatalog(['writing'],'template',['old'],'kb');
+    expect(catalog.documents.map(d=>d.id)).toEqual(['parent','live']);
+    const found=await f.api.search(['anything'],['old'],'kb');
+    expect(found.candidates.map(c=>c.id)).toEqual(['live']);
+    await expect(f.api.search(['anything'],['old'],'other-kb')).rejects.toThrow('classification_exclusion_kb_mismatch');
+  });
   it('never renders body rich text while locating descendant documents',async()=>{
     const f=fixture();f.node('template',['Daily']);f.node('writing',['Writing']);
     f.parent.isDoc=true;f.parent.tags=['writing'];

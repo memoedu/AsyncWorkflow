@@ -41,8 +41,23 @@ export class WorkflowAPI {
     await this.plugin.storage.setLocal(key(slot),root);
     return root;
   }
-  async search(queries:string[]) {
-    const results=new Map<string,{id:string; title:string; ancestors:string[]}>();
+  private async exclusionRoots(ids:string[]=[],kbId?:string):Promise<Set<string>> {
+    if(!Array.isArray(ids) || ids.some(id=>typeof id!=='string' || !id)) throw new Error('classification_exclusions_invalid');
+    if(ids.length && (!kbId || (await this.plugin.kb.getCurrentKnowledgeBaseData())._id!==kbId)) throw new Error('classification_exclusion_kb_mismatch');
+    return new Set(ids);
+  }
+  private async physicalAncestors(rem:PluginRem):Promise<PluginRem[]> {
+    const path:PluginRem[]=[]; const seen=new Set([rem._id]);
+    let parent=await rem.getParentRem();
+    while(parent) {
+      if(seen.has(parent._id) || path.length>=64) throw new Error('capture_parent_cycle');
+      seen.add(parent._id); path.unshift(parent); parent=await parent.getParentRem();
+    }
+    return path;
+  }
+  async search(queries:string[],excludedIds:string[]=[],kbId?:string) {
+    const excludes=await this.exclusionRoots(excludedIds,kbId);
+    const results=new Map<string,{id:string; title:string; ancestors:string[];ancestor_ids:string[]}>();
     for(const query of queries.slice(0,5)) {
       if(!query.trim()) continue;
       for(let rem of await this.plugin.search.search([query],undefined,{numResults:50})) {
@@ -53,13 +68,11 @@ export class WorkflowAPI {
           rem=parent;
         }
         if(!(await rem.isDocument()) || results.has(rem._id)) continue;
+        const parents=await this.physicalAncestors(rem);
+        if(excludes.has(rem._id) || parents.some(parent=>excludes.has(parent._id))) continue;
         const ancestors=[];
-        let parent=await rem.getParentRem();
-        for(let n=0;parent && n<12;n++) {
-          ancestors.unshift(await this.title(parent));
-          parent=await parent.getParentRem();
-        }
-        results.set(rem._id,{id:rem._id,title:await this.title(rem),ancestors});
+        for(const parent of parents) ancestors.push(await this.title(parent));
+        results.set(rem._id,{id:rem._id,title:await this.title(rem),ancestors,ancestor_ids:parents.map(parent=>parent._id)});
         if(results.size>=80) break;
       }
     }
@@ -75,7 +88,8 @@ export class WorkflowAPI {
     }
     return {nodes};
   }
-  async captureCatalog(tagIds:string[],templateId:string) {
+  async captureCatalog(tagIds:string[],templateId:string,excludedIds:string[]=[],kbId?:string) {
+    const excludes=await this.exclusionRoots(excludedIds,kbId);
     if(!Array.isArray(tagIds) || tagIds.length>3 || tagIds.some(id=>typeof id!=='string')) throw new Error('capture_tags_invalid');
     const template=await this.snapshot(templateId);
     const dailyIds=new Set<string>();
@@ -83,7 +97,7 @@ export class WorkflowAPI {
     daily(template);
     const tagged=new Map<string,PluginRem>();
     for(const id of tagIds) for(const rem of await (await this.rem(id)).taggedRem())
-      if(!dailyIds.has(rem._id) && await rem.isDocument()) tagged.set(rem._id,rem);
+      if(!dailyIds.has(rem._id) && !excludes.has(rem._id) && await rem.isDocument() && (!excludes.size || !(await this.physicalAncestors(rem)).some(parent=>excludes.has(parent._id)))) tagged.set(rem._id,rem);
     const roots=[];
     for(const rem of tagged.values()) {
       let parent=await rem.getParentRem();let nested=await rem.hasPowerup(DAILY_DOCUMENT_POWERUP);let count=0;
@@ -99,7 +113,7 @@ export class WorkflowAPI {
     const documents:{id:string;title:string;parent_id:string|null;path:string[];tags:string[]}[]=[];
     const visited=new Set<string>();
     const visit=async(rem:PluginRem,parent:string|null,path:string[],depth:number)=>{
-      if(visited.has(rem._id)) return;
+      if(visited.has(rem._id) || excludes.has(rem._id)) return;
       if(depth>64 || visited.size>=20000) throw new Error('capture_tree_too_large');
       visited.add(rem._id);
       let full=path;
@@ -489,9 +503,9 @@ export class WorkflowAPI {
       case 'template_snapshot': return this.snapshot(args.rem_id);
       case 'targets_snapshot': return this.snapshot(args.rem_id,'targets');
       case 'capture_nodes': return this.captureNodes(args.ids);
-      case 'capture_catalog': return this.captureCatalog(args.tag_ids,args.template_id);
+      case 'capture_catalog': return this.captureCatalog(args.tag_ids,args.template_id,args.excluded_root_ids,args.exclusion_kb_id);
       case 'capture_enroll': return this.captureEnroll(args.rem_id,args.tag_id);
-      case 'search_documents': return this.search(args.queries);
+      case 'search_documents': return this.search(args.queries,args.excluded_root_ids,args.exclusion_kb_id);
       case 'create_document': return this.createDocument(args.effect_key,args.title,args.parent_id??null);
       case 'resolve_todo': return this.todo(args.category,args.software);
       case 'resolve_daily': return this.daily(args.date,args.branch_path);

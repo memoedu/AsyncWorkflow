@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .core import Attention, digest, read_json
+from .classification_exclusions import load as load_exclusions
 
 
 class PersistentRule(BaseModel):
@@ -53,7 +54,12 @@ def choose(cfg, content, item, ask):
     if item.get('kind') not in (None,'inspiration','record','needs_clarification'):
         return None
     rules, version=snapshot(cfg)
-    enabled={rule.id:rule for rule in rules.rules if rule.enabled}
+    exclusions=load_exclusions(cfg)
+    routes=read_json(cfg.root/'capture-routes.json', {}).get('routes', [])
+    allowed_keys={r['key'] for r in exclusions.routes(routes)}
+    excluded_targets={r.get('remId') for r in routes if r.get('key') not in allowed_keys}
+    enabled={rule.id:rule for rule in rules.rules if rule.enabled
+             and rule.target_id not in excluded_targets and not exclusions.blocks(rule.target_id)}
     if not enabled: return None
     def validate(choice):
         ids=[match.rule_id for match in choice.matches]
