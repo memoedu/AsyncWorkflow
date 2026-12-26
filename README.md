@@ -136,7 +136,7 @@ FUN-ASR 的已退出失败进程可持续重试；活进程不并发重启，超
 完整 Spec 位于 `D:/Artifacts/AsyncWorkflow/2026-10-02/02-架构与规格草案.md`。最新修订验收为 `D:/Artifacts/AsyncWorkflow/2026-10-03/revision-2/修订验收.md`；此前部署和 App Server 验收保留在 `2026-10-02/05-部署与验收.md`、`06-AppServer-实测.md`。
 ### 录屏和录音的云下载宿主
 
-原 `xiaomi` 启动角色可通过现有固定主机密钥 SSH 连接把下载交给 Mac。Mac 保存同版下载器的原数据库、两个任务的历史和下载完成记录，按各任务原时间运行。Windows 仍通过回环的 43140 查询同一份数据库对应的 API，录音和录屏消费者继续扫描自己的原输入目录。
+原 `xiaomi` 启动角色可通过现有固定主机密钥 SSH 连接把下载交给 Mac。Mac 保存同版下载器的原数据库及录音、录屏任务的历史和下载完成记录。当前仅启用录音下载与交接；手机录屏下载任务已停用，Mac 和 Windows 的交接路由均已移除该任务。Windows 仍通过回环的 43140 查询同一份数据库对应的 API，录音消费者继续扫描原输入目录。
 
 - Mac 由 launchd 调用 `xiaomi_handoff.py --config <state.json> serve --binary <binary>`。配置包含下载器数据库绝对路径 `database`、切换前最后一条下载明细的 ID `baseline_detail_id` 和按任务 ID 指定的本机绝对目录 `roots`。数据库旁的 `owner` 必须为 `mac`，启用的任务与路由及下载路径须一致。
 - Windows 的原 `xiaomi` 任务读取运行目录的 `xiaomi-owner.json`。设置 `owner: mac` 后，配置给出 SSH 主机别名 `ssh_host`、Mac 上 Python、程序和配置的绝对路径 `remote_python`、`remote_worker`、`remote_config`，以及按相同任务 ID 指定的 Windows 原输入目录 `roots`。启用该模式前，先停原下载器、取得停写快照，再写入 `xiaomi/cutover-frozen` 并按原入口恢复。
