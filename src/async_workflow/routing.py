@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 from .core import Attention, atomic, digest, now, read_json
 from .splitter import client, record_usage
-from . import routing_rules, focus_routing
+from . import routing_rules, focus_routing, classification_exclusions
 
 class Queries(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -52,13 +52,15 @@ DAILY_RULES = '''按完整内容及用户实际使用习惯选择日记分支，
 
 ROUTING_REVISION = 'semantic-daily-learning-ideas-20261018'
 
-def template_paths(tree):
+def template_paths(tree, exclusions=None):
     paths=[]
     def visit(nodes, prefix):
         for node in nodes:
             title=node['title'].strip()
             if not title: continue
             path=[*prefix,title]
+            if exclusions and exclusions.blocks(node.get('id'), path):
+                continue
             paths.append(path)
             visit(node.get('children', []), path)
     visit(tree['children'], [])
@@ -68,7 +70,7 @@ def snapshot(cfg):
     result=read_json(cfg.root/'daily-template.json')
     if not result or result.get('template_id') != cfg.template_id:
         raise Attention('daily_template_not_synced')
-    paths=template_paths(result['tree'])
+    paths=template_paths(result['tree'], classification_exclusions.load(cfg))
     if ['其他碎片'] not in paths:
         raise Attention('template_requires_configured_fallback_branch')
     return result, paths
@@ -121,8 +123,9 @@ def ask(cfg, schema, instruction, payload, validator=lambda x:x):
 
 async def choose_document(cfg, session, call, requested, content):
     queries=ask(cfg,Queries,'将口述文档去处提取为 1–5 个模糊搜索词。保留主题及限定词，不因为没有精确结果就只剩泛词；不编造新主题。', {'spoken_target':requested}).queries
-    found=await call(session,'search_documents',queries=list(dict.fromkeys([requested,*queries]))[:5])
-    candidates=[c for c in found['candidates'] if c['id']!=cfg.template_id and c.get('title','').casefold()!='trash' and 'trash' not in [x.casefold() for x in c.get('ancestors',[])]]
+    exclusions=await classification_exclusions.for_session(cfg,session,call)
+    found=await call(session,'search_documents',queries=list(dict.fromkeys([requested,*queries]))[:5],**exclusions.rpc_args())
+    candidates=[c for c in exclusions.candidates(found['candidates']) if c['id']!=cfg.template_id and c.get('title','').casefold()!='trash' and 'trash' not in [x.casefold() for x in c.get('ancestors',[])]]
     if not candidates: return None
     ids={c['id'] for c in candidates}
     def validate_ids(choice):
@@ -253,8 +256,9 @@ async def plan(cfg, session, call, requested, content, provenance, *, item=None)
                 'review_eligible':False}
     chosen=routing_rules.choose(cfg,content,item,ask)
     if chosen:
-        found=await call(session,'search_documents',queries=[chosen['target_title']])
-        candidates=[c for c in found['candidates'] if c['id']==chosen['parent_id']
+        exclusions=await classification_exclusions.for_session(cfg,session,call)
+        found=await call(session,'search_documents',queries=[chosen['target_title']],**exclusions.rpc_args())
+        candidates=[c for c in exclusions.candidates(found['candidates']) if c['id']==chosen['parent_id']
             and c.get('title','').casefold()!='trash'
             and 'trash' not in [a.casefold() for a in c.get('ancestors',[])]]
         if len(candidates)!=1: raise Attention('persistent_routing_target_unavailable')

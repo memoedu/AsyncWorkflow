@@ -28,3 +28,13 @@
 兼容版本：Android 19、独立 RemNote 插件 0.1.13。更新次序为后台保护逻辑与插件、服务器接口、手机 APK。重启后台前检查活跃 Prefect flow；旧插件资源与服务器 release 链接保留用于恢复。
 
 本地验证：`python -m pytest -q`；插件 `npm run check`、`npm test`、`npm run build`；合成文本模型检查 `python scripts/capture_split_canary.py --output <artifact-directory>`。Android 的合并、历史回收、离线目录与布局使用隔离 debug 安装的 instrumentation 测试。
+
+### 新录音自动分类的历史目录排除
+
+每次选择 RemNote 文档候选之前读取同宿主 `AppData/RemNoteMCP/classification-exclusions.json`。格式如下（示例使用合成 ID）：
+
+```json
+{"schemaVersion":1,"knowledgeBaseId":"knowledge-base-id","excludedSubtrees":[{"remId":"historical-document-id","path":["分类大纲","历史存档"]}]}
+```
+
+插件按当前 KB 与物理祖先 Rem ID 排除整个子树，包含已打自动分类标签的后代，不渲染历史候选标题或遍历历史正文。Python 在交给模型之前再过滤候选及目录缓存；工作台音频和录屏灵感的归属选择共用此过滤。目录路径用于兼容已有缓存和字面目录格式。新增忽略文件在同一清单添加 ID 与完整路径即可；现有明确指定的旧录音路由和已完成回执不改写。
