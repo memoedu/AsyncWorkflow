@@ -31,7 +31,8 @@ def instructions(route):
     if route == 'writing':
         return policy.writing_instructions(dictation=True)
     return '\n\n'.join((policy.prompt('refine-dictation-non-writing.md'),
-                        policy.prompt('refine-dictation-format.md'), policy.prompt(policy.QUOTATION_STYLE)))
+                        policy.prompt('refine-dictation-format.md'), policy.prompt(policy.TRANSCRIPTION_ERRORS),
+                        policy.prompt(policy.QUOTATION_STYLE)))
 
 
 def identity(cfg):

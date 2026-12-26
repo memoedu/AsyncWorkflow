@@ -88,7 +88,7 @@ def test_dispatch_uses_separate_prompt_and_original_source(cfg, monkeypatch, cho
     assert [c[0] for c in calls] == ['/decisions', '/responses']
     body = calls[1][1]
     assert r.prompt(prompt_name) in body['instructions']
-    quote_rule = r.prompt(r.QUOTATION_STYLE)
+    quote_rule = r.prompt(r.TRANSCRIPTION_ERRORS) + '\n\n' + r.prompt(r.QUOTATION_STYLE)
     if choice == 'non_writing':
         assert body['instructions'] == r.prompt(prompt_name) + '\n\n' + quote_rule
     else:
