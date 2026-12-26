@@ -148,7 +148,7 @@ def test_recording_and_dictation_share_content_without_format_conflict(monkeypat
     assert '第一行输出一个贴合内容的 Markdown 标题' in r.prompt('refine-common.md')
     assert '第一行输出一个贴合内容的 Markdown 标题' not in g.instructions('writing')
     assert r.prompt('refine-writing.md') in g.instructions('writing')
-    quotation = '\n\n' + r.prompt(r.QUOTATION_STYLE)
+    quotation = '\n\n' + r.prompt(r.TRANSCRIPTION_ERRORS) + '\n\n' + r.prompt(r.QUOTATION_STYLE)
     assert g.instructions('writing') == (r.prompt('refine-writing.md') + '\n\n'
                                          + r.prompt('refine-dictation-format.md') + quotation)
     assert r.content_rules() not in g.instructions('writing')

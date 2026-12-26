@@ -21,6 +21,7 @@
 - [后台输出格式及旧内容规则](../src/async_workflow/prompts/refine-common.md)：新写作分支只取“输出格式”部分
 - [非写作整理](../src/async_workflow/prompts/refine-non-writing.md)
 - [写作整理](../src/async_workflow/prompts/refine-writing.md)
+- [共用转写纠错](../src/async_workflow/prompts/refine-transcription-errors.md)：结合上下文明示的正确术语校正明显误词，保留刻意引用的错误和改名要求。
 - [共用引号样式](../src/async_workflow/prompts/refine-quotation-style.md)
 
 提示词按语义定义规则，没有固定领域、人物、项目或测试案例映射。测试的预期路线和检查词保留在测试 fixture 中，不传给模型。
