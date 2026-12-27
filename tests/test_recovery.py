@@ -199,6 +199,20 @@ def test_periodic_recovery_checks_command_scans_without_recording_manifests(cfg,
     assert not report['errors']
 
 
+def test_restart_recovery_cli_uses_same_command_scan_recovery(cfg, scan_recovery, monkeypatch, capsys):
+    import json
+    import sys
+    from async_workflow import command_inbox
+    _, client, _, _, _, calls, _ = scan_recovery
+    monkeypatch.setattr(command_inbox, 'get_client', lambda **kwargs: client)
+    monkeypatch.setattr(command_inbox.Settings, 'load', lambda: cfg)
+    monkeypatch.setattr(sys, 'argv', ['command_inbox', 'recover-scans'])
+    command_inbox.main()
+    report = json.loads(capsys.readouterr().out)
+    assert len(report['command_scans_closed']) == len(calls) == 3
+    assert not report['errors']
+
+
 def test_orphaned_scan_keeps_live_worker_and_run_that_changed(cfg, scan_recovery, monkeypatch):
     from prefect.states import Running
     recovery, client, _, runs, current, calls, report = scan_recovery

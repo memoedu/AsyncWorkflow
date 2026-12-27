@@ -3,7 +3,20 @@ $ErrorActionPreference='Stop'
 $serviceScript=Join-Path $PSScriptRoot 'run-service.ps1'
 $nativeScript=Join-Path $PSScriptRoot 'run-service.py'
 if(@($Roles | Where-Object {$_ -notin @('dashboard','mirror','dictation')}).Count) {
-  $runs=Invoke-RestMethod 'http://127.0.0.1:4200/api/flow_runs/filter' -Method Post -ContentType 'application/json' -Body '{"flow_runs":{"state":{"type":{"any_":["RUNNING","PENDING","CANCELLING"]}}},"limit":100}' -TimeoutSec 15
+  $filterBody='{"flow_runs":{"state":{"type":{"any_":["RUNNING","PENDING","CANCELLING"]}}},"limit":100}'
+  $runs=Invoke-RestMethod 'http://127.0.0.1:4200/api/flow_runs/filter' -Method Post -ContentType 'application/json' -Body $filterBody -TimeoutSec 15
+  if(@($runs).Count) {
+    # The watcher can itself be stopped while orphaned scans hold the restart gate.
+    # Reuse the same evidence-based recovery before checking the gate again.
+    $project=Split-Path $PSScriptRoot -Parent
+    $python=Join-Path $project '.venv/Scripts/python.exe'
+    Push-Location $project
+    try {
+      & $python -X utf8 -m async_workflow.command_inbox recover-scans
+      if($LASTEXITCODE -ne 0){throw 'Command scan recovery failed; service reload deferred'}
+    } finally {Pop-Location}
+    $runs=Invoke-RestMethod 'http://127.0.0.1:4200/api/flow_runs/filter' -Method Post -ContentType 'application/json' -Body $filterBody -TimeoutSec 15
+  }
   if(@($runs).Count){throw 'Active flows exist; retry the service reload after they finish'}
 }
 $snapshot=@(Get-CimInstance Win32_Process)
