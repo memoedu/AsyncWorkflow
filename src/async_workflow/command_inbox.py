@@ -291,13 +291,22 @@ def deliver_command(command_id: str):
 
 @flow(name='scan-remnote-commands', log_prints=False, retries=0)
 def scan_commands():
+    from .recovery import scan_worker_started
     cfg = Settings.load()
     cfg.prepare()
-    settings = CommandSettings.load(cfg)
-    if not settings.enabled:
-        return {'status': 'disabled'}
-    with FileLock(str(cfg.root / 'locks/command-inbox-scan.lock'), timeout=0):
-        return scan_once(cfg, settings)
+    marker = scan_worker_started(cfg)
+    try:
+        settings = CommandSettings.load(cfg)
+        if not settings.enabled:
+            return {'status': 'disabled'}
+        with FileLock(str(cfg.root / 'locks/command-inbox-scan.lock'), timeout=0):
+            return scan_once(cfg, settings)
+    finally:
+        if marker:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning('Command scan worker receipt could not be removed')
 
 
 def scan_once(cfg, settings):

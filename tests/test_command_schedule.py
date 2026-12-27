@@ -13,7 +13,8 @@ from async_workflow.core import Settings
 
 def test_runner_reconnect_preserves_queued_scans(tmp_path, monkeypatch):
     cfg = Settings(root=tmp_path, artifacts=tmp_path / "artifacts",
-                   ffprobe=tmp_path / "ffprobe", codex=tmp_path / "codex")
+                   inbox=tmp_path / "inbox", ffprobe=tmp_path / "ffprobe", codex=tmp_path / "codex")
+    cfg.prepare()
     monkeypatch.setattr(Settings, "load", classmethod(lambda cls: cfg))
     monkeypatch.setenv("PREFECT_SERVER_ANALYTICS_ENABLED", "false")
     config_path = tmp_path / "command-inbox.json"
@@ -83,3 +84,27 @@ def test_runner_reconnect_preserves_queued_scans(tmp_path, monkeypatch):
             assert str(revised.apply()) == deployment_id
             assert definition()["description"] == revised.description
             assert {s["id"] for s in definition()["schedules"]} == ids
+
+            # Exercise real orchestration rules, including release of the deployment's
+            # single concurrency slot. No flow worker or real RemNote source is started.
+            from types import SimpleNamespace
+            from uuid import UUID
+            from prefect.client.orchestration import get_client
+            from prefect.states import Pending, Running, Scheduled
+            from async_workflow import recovery
+            monkeypatch.setattr(recovery, 'local_workers', lambda: (set(), True))
+            monkeypatch.setattr(recovery, 'time', SimpleNamespace(time=lambda: datetime.now(timezone.utc).timestamp()+3600))
+            report = {'command_scans_checked': 0, 'command_scans_closed': [], 'errors': []}
+            queued_before_recovery = queued()
+            with get_client(sync_client=True) as client:
+                for started, terminal in [(False, 'CANCELLED'), (True, 'CRASHED')]:
+                    run = client.create_flow_run_from_deployment(UUID(deployment_id), state=Scheduled())
+                    assert client.set_flow_run_state(run.id, Pending()).status.value == 'ACCEPT'
+                    if started:
+                        assert client.set_flow_run_state(run.id, Running()).status.value == 'ACCEPT'
+                    assert definition()['global_concurrency_limit']['active_slots'] == 1
+                    recovery.close_orphaned_command_scans(cfg, client, report)
+                    assert client.read_flow_run(run.id).state.type.value == terminal
+                    assert definition()['global_concurrency_limit']['active_slots'] == 0
+            assert not report['errors'] and len(report['command_scans_closed']) == 2
+            assert queued_before_recovery.items() <= queued().items()

@@ -138,3 +138,112 @@ def test_stalled_run_requires_absent_process_evidence(cfg):
     assert orphaned(run, {}, (set(), True))
     assert not orphaned(run, {}, ({str(run.id)}, True))
     assert not orphaned(run, {}, (set(), False))
+
+
+@pytest.fixture
+def scan_recovery(cfg, monkeypatch):
+    from uuid import UUID
+    from datetime import datetime, timedelta, timezone
+    from prefect.states import Pending, Running, Cancelling
+    from async_workflow import recovery
+    atomic(cfg.root/'command-inbox.json', {'enabled': True})
+    deployment = SimpleNamespace(id=UUID(int=1), entrypoint='src/async_workflow/command_inbox.py:scan_commands',
+                                 path=str(Path(__file__).resolve().parents[1]), work_pool_name=None, pull_steps=None)
+    old = datetime.now(timezone.utc)-timedelta(hours=2)
+    report = {'command_scans_checked': 0, 'command_scans_closed': [], 'errors': []}
+    runs = [SimpleNamespace(id=UUID(int=i), deployment_id=deployment.id, state=state, run_count=count)
+            for i, state, count in [(2, Pending(timestamp=old), 0), (3, Running(timestamp=old), 1),
+                                    (4, Cancelling(timestamp=old), 1), (5, Pending(), 0)]]
+    current = {r.id: r for r in runs}
+    calls = []
+    class Client:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read_deployment_by_name(self, name):
+            assert name == 'scan-remnote-commands/local'
+            return deployment
+        def read_flow_runs(self, *, flow_run_filter, sort, limit):
+            assert flow_run_filter.deployment_id.any_ == [deployment.id]
+            assert {state.value for state in flow_run_filter.state.type.any_} == {'PENDING','RUNNING','CANCELLING'}
+            return runs
+        def read_flow_run(self, run_id): return current[run_id]
+        def set_flow_run_state(self, run_id, state, force):
+            assert not force
+            calls.append((run_id, state.type.value))
+            current[run_id] = SimpleNamespace(**{**vars(current[run_id]), 'state': state})
+            return SimpleNamespace(status=SimpleNamespace(value='ACCEPT'))
+    monkeypatch.setattr(recovery, 'local_workers', lambda: (set(), True))
+    return recovery, Client(), deployment, runs, current, calls, report
+
+
+def test_orphaned_periodic_scan_closes_original_run_without_replaying(cfg, scan_recovery):
+    recovery, client, _, runs, _, calls, report = scan_recovery
+    recovery.close_orphaned_command_scans(cfg, client, report)
+    assert calls == [(runs[0].id, 'CANCELLED'), (runs[1].id, 'CRASHED'), (runs[2].id, 'CANCELLED')]
+    assert report['command_scans_checked'] == 4
+    assert len(report['command_scans_closed']) == 3 and not report['errors']
+    assert not list(cfg.artifacts.glob('*/manifest.json'))
+    recovery.close_orphaned_command_scans(cfg, client, report)
+    assert len(calls) == 3  # No repeated state change on a stale list response.
+
+
+def test_periodic_recovery_checks_command_scans_without_recording_manifests(cfg, scan_recovery, monkeypatch):
+    from prefect.client import orchestration
+    from async_workflow import ingest
+    _, client, _, _, _, calls, _ = scan_recovery
+    monkeypatch.setattr(orchestration, 'get_client', lambda **kwargs: client)
+    report = ingest.recover(cfg)
+    assert report['checked_runs'] == 0
+    assert report['command_scans_checked'] == 4
+    assert len(report['command_scans_closed']) == len(calls) == 3
+    assert not report['errors']
+
+
+def test_orphaned_scan_keeps_live_worker_and_run_that_changed(cfg, scan_recovery, monkeypatch):
+    from prefect.states import Running
+    recovery, client, _, runs, current, calls, report = scan_recovery
+    atomic(recovery.scan_worker_path(cfg, runs[0].id), recovery.worker_identity())
+    monkeypatch.setattr(recovery, 'local_workers', lambda: ({str(runs[1].id)}, True))
+    current[runs[2].id] = SimpleNamespace(**{**vars(runs[2]), 'state': Running()})
+    recovery.close_orphaned_command_scans(cfg, client, report)
+    assert calls == [] and not report['errors']
+
+
+def test_orphaned_scan_refuses_incomplete_process_snapshot(cfg, scan_recovery, monkeypatch):
+    recovery, client, _, _, _, calls, report = scan_recovery
+    monkeypatch.setattr(recovery, 'local_workers', lambda: (set(), False))
+    recovery.close_orphaned_command_scans(cfg, client, report)
+    assert calls == []
+
+
+def test_orphaned_scan_cannot_interrupt_an_inbox_scan(cfg, scan_recovery):
+    from filelock import FileLock
+    recovery, client, _, _, _, calls, report = scan_recovery
+    with FileLock(str(cfg.root/'locks/command-inbox-scan.lock')):
+        recovery.close_orphaned_command_scans(cfg, client, report)
+    assert calls == []
+
+
+def test_orphaned_scan_refuses_other_execution_host(cfg, scan_recovery):
+    recovery, client, deployment, _, _, calls, report = scan_recovery
+    deployment.work_pool_name = 'other-host'
+    with pytest.raises(Attention, match='local_deployment_not_verified'):
+        recovery.close_orphaned_command_scans(cfg, client, report)
+    assert calls == []
+
+
+def test_command_scan_worker_receipt_exists_until_scan_returns(cfg, monkeypatch):
+    from uuid import UUID
+    from prefect.runtime import flow_run
+    from async_workflow import command_inbox, recovery
+    run_id = str(UUID(int=100))
+    monkeypatch.setattr(flow_run, 'id', run_id)
+    monkeypatch.setattr(command_inbox.Settings, 'load', lambda: cfg)
+    monkeypatch.setattr(command_inbox.CommandSettings, 'load', lambda _: SimpleNamespace(enabled=True))
+    marker = recovery.scan_worker_path(cfg, run_id)
+    def scan(*_):
+        assert recovery.read_json(marker)['pid'] == recovery.worker_identity()['pid']
+        return {'status': 'completed'}
+    monkeypatch.setattr(command_inbox, 'scan_once', scan)
+    assert command_inbox.scan_commands.fn() == {'status': 'completed'}
+    assert not marker.exists()
