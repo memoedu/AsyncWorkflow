@@ -185,12 +185,17 @@ def recover(cfg):
     from prefect.flow_runs import resume_flow_run
     import asyncio
     from . import remnote
-    from .recovery import run_ids, local_workers, orphaned, unresolved_completed
+    from .recovery import run_ids, local_workers, orphaned, unresolved_completed, close_orphaned_command_scans
     remnote_ready = None
-    report = {'checked_at': now(), 'interval_seconds': SCAN_INTERVAL_SECONDS, 'retried': [], 'resumed': [], 'errors': []}
+    report = {'checked_at': now(), 'interval_seconds': SCAN_INTERVAL_SECONDS, 'retried': [], 'resumed': [],
+              'command_scans_checked': 0, 'command_scans_closed': [], 'errors': []}
     processes = None
     seen = set()
     with get_client(sync_client=True) as client:
+        try:
+            close_orphaned_command_scans(cfg, client, report)
+        except Exception as exc:
+            report['errors'].append({'scope': 'command_scan', 'error': type(exc).__name__})
         for file in cfg.artifacts.glob("*/manifest.json"):
             try:
                 data = read_json(file)

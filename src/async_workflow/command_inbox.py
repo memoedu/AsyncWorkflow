@@ -291,13 +291,22 @@ def deliver_command(command_id: str):
 
 @flow(name='scan-remnote-commands', log_prints=False, retries=0)
 def scan_commands():
+    from .recovery import scan_worker_started
     cfg = Settings.load()
     cfg.prepare()
-    settings = CommandSettings.load(cfg)
-    if not settings.enabled:
-        return {'status': 'disabled'}
-    with FileLock(str(cfg.root / 'locks/command-inbox-scan.lock'), timeout=0):
-        return scan_once(cfg, settings)
+    marker = scan_worker_started(cfg)
+    try:
+        settings = CommandSettings.load(cfg)
+        if not settings.enabled:
+            return {'status': 'disabled'}
+        with FileLock(str(cfg.root / 'locks/command-inbox-scan.lock'), timeout=0):
+            return scan_once(cfg, settings)
+    finally:
+        if marker:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning('Command scan worker receipt could not be removed')
 
 
 def scan_once(cfg, settings):
@@ -432,10 +441,20 @@ def deployments():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['scan', 'inspect', 'status'])
+    parser.add_argument('action', choices=['scan', 'inspect', 'status', 'recover-scans'])
     args = parser.parse_args()
     cfg = Settings.load()
     cfg.prepare()
+    if args.action == 'recover-scans':
+        from prefect.settings import PREFECT_API_URL, PREFECT_HOME, PREFECT_LOCAL_STORAGE_PATH, temporary_settings
+        from .recovery import close_orphaned_command_scans
+        report = {'command_scans_checked': 0, 'command_scans_closed': [], 'errors': []}
+        with temporary_settings({PREFECT_API_URL: cfg.prefect_url, PREFECT_HOME: cfg.root / 'prefect',
+                                 PREFECT_LOCAL_STORAGE_PATH: cfg.root / 'prefect-results'}):
+            with get_client(sync_client=True) as client:
+                close_orphaned_command_scans(cfg, client, report)
+        print(json.dumps(report, ensure_ascii=False))
+        return
     settings = CommandSettings.load(cfg)
     if args.action == 'scan':
         from prefect.settings import PREFECT_API_URL, PREFECT_HOME, PREFECT_LOCAL_STORAGE_PATH, temporary_settings

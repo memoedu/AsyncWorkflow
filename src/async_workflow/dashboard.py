@@ -233,7 +233,8 @@ class Inventory:
             self.cached = {'rows': ordered, 'runs': runs, 'summary': dict(Counter(r['status'] for r in ordered)),
                 'total': len(ordered), 'updated_at': now(), 'prefect_available': available, 'errors': errors,
                 'last_processed_at': latest_processing_at(manifests, runs),
-                'recovery': {k: recovery.get(k) for k in ('checked_at', 'checked_runs', 'retried', 'resumed', 'errors')},
+                'recovery': {k: recovery.get(k) for k in ('checked_at', 'checked_runs', 'retried', 'resumed',
+                    'command_scans_checked', 'command_scans_closed', 'errors')},
                 'next_check': next_check, 'watcher': watcher, 'interval_seconds': SCAN_INTERVAL_SECONDS}
             self.cached_at = time.monotonic()
             return self.cached
