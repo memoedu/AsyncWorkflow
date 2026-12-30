@@ -19,7 +19,7 @@ export class WorkflowAPI {
     if(!rem) throw new Error('rem_missing');
     return rem;
   }
-  async title(rem:PluginRem) { return this.plugin.richText.toString(rem.text || []); }
+  async title(rem:PluginRem) { return rem.text?.length ? this.plugin.richText.toString(rem.text) : ''; }
   async inspectDaily(dailyId:string,date:string,path:string[]) {
     const daily=await this.rem(dailyId);
     const children=[];
@@ -30,6 +30,7 @@ export class WorkflowAPI {
       created:await this.plugin.storage.getLocal(key(`daily-create:${date}:${dailyId}:${path[0]}`))};
   }
   async snapshot(id:string,slot='template') {
+    if(slot==='targets') return this.targetsSnapshot(id);
     let count=0;
     const visit=async(rem:PluginRem,depth:number):Promise<SnapshotNode>=>{
       if(depth>12 || ++count>500) throw new Error('template_too_large');
@@ -40,6 +41,27 @@ export class WorkflowAPI {
     const root=await visit(await this.rem(id),0);
     await this.plugin.storage.setLocal(key(slot),root);
     return root;
+  }
+  private async targetsSnapshot(id:string):Promise<SnapshotNode> {
+    const root=await this.rem(id);
+    const branches:SnapshotNode[]=[];
+    for(const child of await root.getChildrenRem()) {
+      const title=await this.title(child);
+      if(title!=='购物清单'&&title!=='信息清单') continue;
+      const children:SnapshotNode[]=[];
+      if(title==='信息清单') {
+        for(const software of await child.getChildrenRem()) {
+          const name=await this.title(software);
+          if(name.trim()) children.push({id:software._id,title:name,children:[],is_document:await software.isDocument()});
+        }
+      }
+      branches.push({id:child._id,title,children,is_document:await child.isDocument()});
+    }
+    if(['购物清单','信息清单'].some(label=>branches.filter(branch=>branch.title===label).length!==1))
+      throw new Error('todo_branch_unresolved');
+    const snapshot={id:root._id,title:await this.title(root),children:branches,is_document:await root.isDocument()};
+    await this.plugin.storage.setLocal(key('targets'),snapshot);
+    return snapshot;
   }
   private async exclusionRoots(ids:string[]=[],kbId?:string):Promise<Set<string>> {
     if(!Array.isArray(ids) || ids.some(id=>typeof id!=='string' || !id)) throw new Error('classification_exclusions_invalid');
@@ -499,7 +521,7 @@ export class WorkflowAPI {
   }
   async dispatch(method:string,args:any) {
     switch(method) {
-      case 'status': return {connected:true,protocol:1,plugin_version:'0.1.14',kb_id:(await this.plugin.kb.getCurrentKnowledgeBaseData())._id};
+      case 'status': return {connected:true,protocol:1,plugin_version:'0.1.15',kb_id:(await this.plugin.kb.getCurrentKnowledgeBaseData())._id};
       case 'template_snapshot': return this.snapshot(args.rem_id);
       case 'targets_snapshot': return this.snapshot(args.rem_id,'targets');
       case 'capture_nodes': return this.captureNodes(args.ids);

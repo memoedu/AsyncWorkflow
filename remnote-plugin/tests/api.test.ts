@@ -213,6 +213,24 @@ describe('content-only writes, documents and list targets',()=>{
     expect((await f.api.todo('information','calendar')).parent_id).toBe(first.parent_id);
     expect((await f.api.daily('2026-10-03',['其他碎片'])).parent_id).toBeTruthy();
   });
+  it('only reads the routing branches and software names, preserving the previous target snapshot on ambiguity',async()=>{
+    const f=fixture();
+    f.node('todo',['待办清单']);f.node('empty',[],'todo');
+    f.node('shop',['购物清单'],'todo');f.node('info',['信息清单'],'todo');
+    f.node('mail',['Email'],'info');f.node('blank',[],'info');
+    f.node('ordinary',['普通待办'],'todo');
+    for(const parent of ['ordinary','shop','mail']) f.node('body-'+parent,[{invalid:true}],parent);
+    f.plugin.richText.toString=async (text:any[])=>{
+      if(!text.length||text.some(part=>typeof part!=='string')) throw Error('Invalid input');
+      return text.join('');
+    };
+    const snapshot=await f.api.snapshot('todo','targets');
+    expect(snapshot.children.map(n=>[n.title,n.children.map(c=>c.title)])).toEqual([['购物清单',[]],['信息清单',['Email']]]);
+    expect(await f.api.todo('information','email')).toEqual({parent_id:'mail',software:'Email'});
+    f.node('duplicate',['信息清单'],'todo');
+    await expect(f.api.snapshot('todo','targets')).rejects.toThrow('todo_branch_unresolved');
+    expect(f.values.get('async-workflow-v1:targets')).toEqual(snapshot);
+  });
 });
 
 async function legacyFixture() {
