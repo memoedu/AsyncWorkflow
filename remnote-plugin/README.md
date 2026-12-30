@@ -29,7 +29,7 @@
 3. `search_documents`：SDK 模糊搜索并返回真实文档候选。
 4. `resolve_daily`：按录音日期解析 Daily Note 和静态模板路径，返回实际节点 ID。
 5. `publish_outline`：创建本流程拥有的新节点，核对正文和父子关系，按 effect key 去重。
-6. `targets_snapshot`：显式保存待办清单结构，与日记模板分别缓存。
+6. `targets_snapshot`：显式保存待办根节点、购物清单和信息清单的直接软件分支，与日记模板分别缓存。空白分隔节点及待办正文后代无需转换富文本；两条路由分支必须各自唯一才能替换缓存。
 7. `create_document`：创建真实 document，支持根级或明确的父目录，保存并核对创建结果。
 8. `resolve_todo`：解析购物清单、信息清单对应软件及杂事待办目标；需要时创建软件分支。
 9. `relocate_outline`：仅迁移本插件拥有且内容完整匹配的旧输出，保留 ID；旧元数据移入已核验的根级 trash。
