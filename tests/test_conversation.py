@@ -49,6 +49,23 @@ def test_unfinished_stream_does_not_become_completed_transcript():
         list(audio.events(['data: {"output": {}}']))
 
 
+def test_json_final_document_preserves_word_timestamps_and_spaces():
+    import httpx
+    words = [{**word('One',100,400),'punctuation':'.','fixed':True},
+             {**word('Two',1400,1600),'punctuation':'!','fixed':True}]
+    sentence = {**final(1,'One. Two!',words,100),'end_time':1600}
+    value = {'output':{'sentence':sentence,'text':sentence['text']}}
+    event = audio.json_event(httpx.Response(200,json=value))
+    saved = {'response_format':'json','events':[event]}
+    assert audio.words_from_receipt(saved) == [
+        {'start_ms':100,'end_ms':400,'text':'One.'},
+        {'start_ms':1400,'end_ms':1600,'text':' Two!'},
+    ]
+    sentence['words'] = words[:1]
+    with pytest.raises(Attention,match='invalid_json_final'):
+        audio.json_event(httpx.Response(200,json=value))
+
+
 def test_channel_mapping_is_bound_to_verified_source_pattern(cfg):
     assert audio.profile(cfg,'Call Test_2026.aac')=={'0':'Lee','1':'Sam'}
     with pytest.raises(Attention,match='unconfirmed'): audio.profile(cfg,'Other call.aac')

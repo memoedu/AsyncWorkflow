@@ -17,6 +17,7 @@ import httpx
 from . import meeting_audio_transport, meeting_audio_worker
 from .auth import access, require
 from .core import Attention, UnknownOutcome, atomic, digest, file_hash, read_json, now
+from .funasr_http_json import final_segments
 
 REVISION = 'channel-words-1'
 URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
@@ -52,6 +53,22 @@ def events(lines):
         raise Attention('conversation_asr_incomplete_sse')
 
 
+def json_event(response):
+    body = bytearray()
+    for part in response.iter_bytes():
+        body.extend(part)
+        if len(body) > 4 * 1024 * 1024:
+            raise Attention('conversation_asr_response_too_large')
+    try:
+        value = json.loads(body)
+        if not isinstance(value, dict) or value.get('code'):
+            raise ValueError('Provider error')
+        final_segments(value)
+    except ValueError:
+        raise Attention('conversation_asr_invalid_json_final') from None
+    return value
+
+
 def chunk_receipt(cfg, audio, folder):
     receipt_path, state_path = folder/'receipt.json', folder/'state.json'
     audio_hash = file_hash(audio)
@@ -78,13 +95,25 @@ def chunk_receipt(cfg, audio, folder):
                     if response.is_error:
                         atomic(state_path, {'submission':'rejected','status_code':response.status_code,'at':now()})
                         raise Attention('conversation_asr_http_'+str(response.status_code))
-                    for event in events(response.iter_lines()):
+                    content_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+                    if content_type == 'application/json':
+                        response_format = 'json'
+                        response_events = [json_event(response)]
+                    elif content_type == 'text/event-stream':
+                        response_format = 'sse'
+                        response_events = events(response.iter_lines())
+                    else:
+                        raise Attention('conversation_asr_unsupported_response_type')
+                    for event in response_events:
                         log.write(json.dumps(event,ensure_ascii=False)+'\n')
                         log.flush()
                         received.append(event)
         except httpx.HTTPError:
             raise UnknownOutcome('conversation_asr_submission_unknown_no_replay') from None
-    saved = {'complete':True,'audio_sha256':audio_hash,'events':received,'finished_at':now()}
+    saved = {'complete':True,'audio_sha256':audio_hash,'events':received,'finished_at':now(),
+             'response_format':response_format}
+    if not words_from_receipt(saved):
+        raise Attention('conversation_asr_missing_word_timestamps')
     atomic(receipt_path, saved)
     atomic(state_path, {'submission':'completed','audio_sha256':audio_hash,'finished_at':now()})
     return saved
@@ -126,6 +155,28 @@ def clean_text(text):
 
 
 def words_from_receipt(receipt):
+    if receipt.get('response_format') == 'json':
+        try:
+            if len(receipt['events']) != 1:
+                raise ValueError('Incomplete final document')
+            value = receipt['events'][0]
+            if not isinstance(value, dict) or value.get('code'):
+                raise ValueError('Provider error')
+            final_segments(value)
+            sentence = value['output']['sentence']
+        except ValueError:
+            raise Attention('conversation_asr_invalid_json_final') from None
+        words = []
+        text = sentence['text']
+        positions = [match.start() for match in re.finditer(r'\S', text)]
+        cursor = previous = 0
+        for word in sentence['words']:
+            cursor += len(re.sub(r'\s+', '', word['text'] + word['punctuation']))
+            end = positions[cursor-1] + 1
+            words.append({'start_ms':word['begin_time'], 'end_ms':word['end_time'],
+                          'text':text[previous:end]})
+            previous = end
+        return words
     finals, pending = {}, set()
     for event in receipt['events']:
         sentence = event.get('output', {}).get('sentence', {})
