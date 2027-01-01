@@ -135,6 +135,27 @@ def test_complete_chunk_receipts_restore_failed_asr_without_any_process_or_reque
     assert store.read()['asr']['attempt']==3
 
 
+def test_json_chunk_recovery_has_the_same_segment_and_word_times(setup):
+    from async_workflow.core import read_json
+    _, store, _, _ = setup
+    folder = chunk_fixture(store)
+    d = read_json(folder/'0000.json')
+    words = [
+        {'text':'One','punctuation':'.','begin_time':100,'end_time':400,'fixed':True},
+        {'text':'Two','punctuation':'.','begin_time':1300,'end_time':1600,'fixed':True},
+    ]
+    sentence = {'sentence_id':2,'sentence_end':True,'begin_time':100,'end_time':1600,
+                'text':'One. Two.','words':words}
+    d.update(response_format='json', events=[{'output':{'sentence':sentence,'text':sentence['text']}}])
+    atomic(folder/'0000.json',d)
+    assert asr.restore_funasr_chunks(store)
+    raw = read_json(store.folder/'funasr/raw.json')
+    assert raw['text'] == 'One.\nTwo.'
+    assert [(u['start_ms'],u['end_ms']) for u in raw['utterances']] == [(100,400),(1300,1600)]
+    assert raw['utterances'][1]['words'] == words[1:]
+    assert raw['status']['transport'] == 'http-mixed'
+
+
 @pytest.mark.parametrize('corruption',['wrong_source','missing_chunk','other_error','partial_text'])
 def test_chunk_recovery_requires_complete_source_bound_evidence(setup,corruption):
     from async_workflow.core import read_json

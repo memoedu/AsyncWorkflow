@@ -17,6 +17,7 @@ import httpx
 
 from .auth import access, require
 from .core import Attention, UnknownOutcome, Manifest, Settings, atomic, read_json, file_hash, now
+from .funasr_http_json import final_segments
 
 BASE = "https://dashscope.aliyuncs.com/api/v1"
 
@@ -162,6 +163,7 @@ def restore_funasr_chunks(manifest: Manifest) -> bool:
     files = sorted(p for p in folder.glob('*.json')
                    if re.fullmatch(r'\d{4}\.json',p.name))
     utterances, empty, offset = [], [], 0
+    formats = set()
     for index,path in enumerate(files):
         d = read_json(path)
         if (path.stem != f'{index:04d}' or d.get('source_sha256') != manifest.folder.name
@@ -169,12 +171,29 @@ def restore_funasr_chunks(manifest: Manifest) -> bool:
                 or d['length_ms'] <= 0):
             return False
         events = d.get('events', [])
+        response_format = d.get('response_format', 'sse')
+        if response_format not in ('sse', 'json'):
+            return False
+        formats.add(response_format)
         no_words = bool(events and events[-1].get('code') == 'CLIENT_ERROR'
             and events[-1].get('message') == 'ASR_RESPONSE_HAVE_NO_WORDS'
-            and not any(e.get('output', {}).get('sentence', {}).get('text', '').strip() for e in events))
+            and not any(e.get('output', {}).get('sentence', {}).get('text', '').strip()
+                        or e.get('output', {}).get('text', '').strip() for e in events))
         if no_words:
             empty.append(offset)
-        elif d.get('complete'):
+        elif d.get('complete') and response_format == 'json':
+            if len(events) != 1 or events[0].get('code'):
+                return False
+            try:
+                segments = final_segments(events[0])
+            except ValueError:
+                return False
+            for segment in segments:
+                utterances.append({**segment, 'start_ms':segment['start_ms']+offset,
+                                   'end_ms':segment['end_ms']+offset,
+                                   'words':[{**word, 'begin_time':word['begin_time']+offset,
+                                             'end_time':word['end_time']+offset} for word in segment['words']]})
+        elif d.get('complete') and response_format == 'sse':
             finals, pending = {}, set()
             for event in events:
                 if event.get('code'):
@@ -204,7 +223,7 @@ def restore_funasr_chunks(manifest: Manifest) -> bool:
         return False
     raw={'route':'funasr','source_sha256':manifest.folder.name,
          'text':'\n'.join(s['text'] for s in utterances),'utterances':utterances,
-         'status':{'model':'fun-asr-realtime','transport':'http-sse','chunks':len(files),
+         'status':{'model':'fun-asr-realtime','transport':'http-' + (next(iter(formats)) if len(formats) == 1 else 'mixed'),'chunks':len(files),
                    'restored_from_chunks':True,'no_words_chunk_offsets_ms':empty}}
     normalize_funasr(raw,manifest.folder.name)
     atomic(manifest.folder/'funasr/raw.json',raw)
